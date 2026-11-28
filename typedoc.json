@@ -1,0 +1,7 @@
+{
+  "entryPoints": ["src/core/index.ts"],
+  "out": "dist/docs",
+  "name": "MendeleevCrystal Core API",
+  "excludePrivate": true,
+  "excludeInternal": true
+}
