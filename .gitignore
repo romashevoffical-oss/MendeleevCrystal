@@ -12,6 +12,15 @@ dist
 dist-ssr
 *.local
 
+# Repomix context bundles
+task_context.md
+task_context.*.md
+
+# Python oracle environment and cache
+oracle/.venv/
+__pycache__/
+*.py[cod]
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

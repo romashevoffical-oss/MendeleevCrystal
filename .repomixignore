@@ -2,6 +2,9 @@ node_modules/
 dist/
 package-lock.json
 task_context.md
+task_context.*.md
+oracle/.venv/
+__pycache__/
+docs/assets/
 *.png
 *.svg
-task_context.md

@@ -10,7 +10,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "docs": "typedoc",
-    "pack": "npx repomix --style markdown -o task_context.md"
+    "pack": "npx repomix --style markdown --split-output 100kb -o task_context.md"
   },
   "dependencies": {
     "@types/three": "^0.187.0",
