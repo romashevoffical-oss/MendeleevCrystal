@@ -17,6 +17,10 @@ export type {
   SpaceGroupEntry,
   ResolvedSymmetry,
   CellConstraints,
+  SimpleFormInput,
+  HalfSpacePlane,
+  CrystalFace,
+  CrystalMesh,
 } from './types';
 
 export {
@@ -44,3 +48,6 @@ export {
   checkCellCompatibility,
 } from './symmetry';
 export type { MillerOrbitOptions } from './symmetry';
+
+export { expandFormsToPlanes, buildWulffMesh } from './wulff';
+export type { WulffOptions } from './wulff';

@@ -195,3 +195,75 @@ export interface CellConstraints {
   /** Фиксированные по симметрии углы ячейки в градусах (например, `{ alpha: 90, beta: 90, gamma: 120 }`). */
   readonly fixedAngles: Readonly<Partial<Record<'alpha' | 'beta' | 'gamma', number>>>;
 }
+
+/** Входное описание простой кристаллографической формы `{hkl}` для конструкции Вульфа. */
+export interface SimpleFormInput {
+  /** Уникальный непустой идентификатор простой формы. */
+  readonly id: string;
+  /** Целочисленные индексы Миллера базовой грани формы `(h, k, l)`. */
+  readonly hkl: MillerIndices;
+  /** Центральное расстояние `D > 0` от начала координат до плоскостей граней формы. */
+  readonly distance: number;
+  /** Цвет граней простой формы (CSS/HEX-строка). */
+  readonly color: string;
+  /** Признак активности формы (при `false` форма исключается из усечения многогранника). */
+  readonly visible: boolean;
+}
+
+/** Ориентированное полупространство `n · x <= D`, порождённое одной гранью простой формы. */
+export interface HalfSpacePlane {
+  /** Идентификатор исходной простой формы `SimpleFormInput.id`. */
+  readonly formId: string;
+  /** Приведённые целочисленные индексы Миллера конкретной грани `(h, k, l)`. */
+  readonly hkl: MillerIndices;
+  /** Единичная внешняя нормаль `n` к плоскости грани в декартовых координатах. */
+  readonly normal: Vec3;
+  /** Центральное расстояние `D > 0` от начала координат до плоскости грани (`n · x = D`). */
+  readonly distance: number;
+  /** Цвет грани, унаследованный от простой формы. */
+  readonly color: string;
+}
+
+/** Выпуклая полигональная грань итогового многогранника кристалла (полиэдра Вульфа). */
+export interface CrystalFace {
+  /** Порядковый индекс грани в массиве `CrystalMesh.faces` (`0 .. faces.length - 1`). */
+  readonly faceIndex: number;
+  /** Идентификатор простой формы, породившей данную грань. */
+  readonly formId: string;
+  /** Целочисленные индексы Миллера данной грани `(h, k, l)`. */
+  readonly hkl: MillerIndices;
+  /** Единичная внешняя нормаль `n` грани в декартовых координатах. */
+  readonly normal: Vec3;
+  /** Центральное расстояние `D > 0` от начала координат до плоскости грани. */
+  readonly distance: number;
+  /** Цвет грани для 3D-сцены и легенды. */
+  readonly color: string;
+  /** Индексы вершин из `CrystalMesh.vertices` строго против часовой стрелки (CCW) при взгляде снаружи (вдоль `+n`). */
+  readonly vertexIndices: readonly number[];
+  /** Точная геометрическая площадь полигона грани `A_f > 0`. */
+  readonly area: number;
+  /** Взвешенный по площадям треугольников геометрический центроид грани в декартовых координатах. */
+  readonly centroid: Vec3;
+}
+
+/** Выпуклый многогранник кристалла (конструкция Вульфа) с метрикой и диагностикой замкнутости. */
+export interface CrystalMesh {
+  /** Уникальные декартовы вершины полиэдра (без сиротских вершин отброшенного куба). */
+  readonly vertices: readonly Vec3[];
+  /** Грани кристалла с индексами вершин в обходе CCW снаружи. */
+  readonly faces: readonly CrystalFace[];
+  /** Отсортированные уникальные рёбра `[v0, v1]`, где `v0 < v1`. */
+  readonly edges: readonly (readonly [number, number])[];
+  /** Признак замкнутости многогранника (`false` для открытых форм и пустого входа). */
+  readonly isClosed: boolean;
+  /** Точный объём замкнутого многогранника (для `isClosed === false` равен `null`). */
+  readonly volume: number | null;
+  /** Полная площадь поверхности замкнутого многогранника (для `isClosed === false` равна `null`). */
+  readonly surfaceArea: number | null;
+  /** Радиус описанной сферы `max ||v||` вокруг `(0, 0, 0)` (`0` для пустого меша). */
+  readonly boundingRadius: number;
+  /** Идентификаторы `formId` входных форм (в порядке первого появления), у которых в `faces` не осталось ни одной грани. */
+  readonly degenerateFormIds: readonly string[];
+  /** Внешние нормали выживших граней стартового куба при `isClosed === false` (при `isClosed === true` или пустом входе — `[]`). */
+  readonly openDirections: readonly Vec3[];
+}
