@@ -106,7 +106,7 @@ describe('src/core/lattice — сверка с эталонами Python-ора�
 
   it('экспортирует корректную версию ядра и загружает эталоны всех 7 сингоний', () => {
     expect(CORE_VERSION).toBe('0.1.0');
-    expect(oracle.schemaVersion).toBe(1);
+    expect(oracle.schemaVersion).toBeGreaterThanOrEqual(1);
     expect(oracle.latticeCases.length).toBeGreaterThanOrEqual(7);
 
     const systems = new Set(oracle.latticeCases.map((item) => item.system));

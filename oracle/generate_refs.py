@@ -1,7 +1,7 @@
 """Генератор эталонных кристаллографических данных на базе pymatgen.
 
-Формирует файл `oracle/reference_cases.json` для верификации `src/core/`
-по всем 7 сингониям с точностью не хуже 1e-5.
+Формирует файл `oracle/reference_cases.json` (schemaVersion = 2) для верификации `src/core/`
+по всем 7 сингониям, 32 точечным группам (42 установкам) и 230 пространственным группам ITA.
 """
 
 from __future__ import annotations
@@ -13,6 +13,147 @@ from typing import Any
 
 import numpy as np
 from pymatgen.core import Lattice
+from pymatgen.symmetry.groups import SpaceGroup
+
+MatrixTuple = tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]]
+
+INVERSION_MATRIX: MatrixTuple = (
+    (-1, 0, 0),
+    (0, -1, 0),
+    (0, 0, -1),
+)
+
+# Правые матрицы перестановки базисных осей (det(P) = +1, x_new = P * x_old)
+# P_B_TO_C: (x', y', z') = (z, x, y) — переводит уникальную ось b (индекс 1) в ось c (индекс 2)
+# и переводит орторомбическую установку mm2 (ось 2 вдоль c) в 2mm (ось 2 вдоль a).
+P_B_TO_C = np.array(
+    [
+        [0, 0, 1],
+        [1, 0, 0],
+        [0, 1, 0],
+    ],
+    dtype=int,
+)
+
+# P_C_TO_B: (x', y', z') = (y, z, x) — переводит орторомбическую установку mm2 в m2m (ось 2 вдоль b).
+P_C_TO_B = np.array(
+    [
+        [0, 1, 0],
+        [0, 0, 1],
+        [1, 0, 0],
+    ],
+    dtype=int,
+)
+
+TEST_ORBIT_SEEDS: list[tuple[int, int, int]] = [
+    (1, 0, 0),
+    (0, 1, 0),
+    (0, 0, 1),
+    (1, 1, 0),
+    (1, 0, 1),
+    (0, 1, 1),
+    (1, 1, 1),
+    (2, 1, 3),
+    (2, 0, -1),
+]
+
+# Все 42 конфигурации (32 точечные группы + 10 альтернативных установок):
+# (pointGroup, setting, system, representativeSpaceGroup, expectedOrder, basisPermutation)
+SYMMETRY_CASE_SPECS: list[
+    tuple[str, str, str, int, int, np.ndarray | None]
+] = [
+    # Триклинная сингония (2)
+    ("1", "standard", "triclinic", 1, 1, None),
+    ("-1", "standard", "triclinic", 2, 2, None),
+    # Моноклинная сингония (3 группы × 2 установки = 6)
+    ("2", "unique_b", "monoclinic", 3, 2, None),
+    ("2", "unique_c", "monoclinic", 3, 2, P_B_TO_C),
+    ("m", "unique_b", "monoclinic", 6, 2, None),
+    ("m", "unique_c", "monoclinic", 6, 2, P_B_TO_C),
+    ("2/m", "unique_b", "monoclinic", 10, 4, None),
+    ("2/m", "unique_c", "monoclinic", 10, 4, P_B_TO_C),
+    # Ромбическая (орторомбическая) сингония (5)
+    ("222", "standard", "orthorhombic", 16, 4, None),
+    ("mm2", "mm2", "orthorhombic", 25, 4, None),
+    ("mm2", "m2m", "orthorhombic", 25, 4, P_C_TO_B),
+    ("mm2", "2mm", "orthorhombic", 25, 4, P_B_TO_C),
+    ("mmm", "standard", "orthorhombic", 47, 8, None),
+    # Тетрагональная сингония (8)
+    ("4", "standard", "tetragonal", 75, 4, None),
+    ("-4", "standard", "tetragonal", 81, 4, None),
+    ("4/m", "standard", "tetragonal", 83, 8, None),
+    ("422", "standard", "tetragonal", 89, 8, None),
+    ("4mm", "standard", "tetragonal", 99, 8, None),
+    ("-42m", "-42m", "tetragonal", 111, 8, None),
+    ("-42m", "-4m2", "tetragonal", 115, 8, None),
+    ("4/mmm", "standard", "tetragonal", 123, 16, None),
+    # Тригональная сингония (8)
+    ("3", "standard", "trigonal", 143, 3, None),
+    ("-3", "standard", "trigonal", 147, 6, None),
+    ("32", "321", "trigonal", 150, 6, None),
+    ("32", "312", "trigonal", 149, 6, None),
+    ("3m", "3m1", "trigonal", 156, 6, None),
+    ("3m", "31m", "trigonal", 157, 6, None),
+    ("-3m", "-3m1", "trigonal", 164, 12, None),
+    ("-3m", "-31m", "trigonal", 162, 12, None),
+    # Гексагональная сингония (8)
+    ("6", "standard", "hexagonal", 168, 6, None),
+    ("-6", "standard", "hexagonal", 174, 6, None),
+    ("6/m", "standard", "hexagonal", 175, 12, None),
+    ("622", "standard", "hexagonal", 177, 12, None),
+    ("6mm", "standard", "hexagonal", 183, 12, None),
+    ("-6m2", "-6m2", "hexagonal", 187, 12, None),
+    ("-6m2", "-62m", "hexagonal", 189, 12, None),
+    ("6/mmm", "standard", "hexagonal", 191, 24, None),
+    # Кубическая сингония (5)
+    ("23", "standard", "cubic", 195, 12, None),
+    ("m-3", "standard", "cubic", 200, 24, None),
+    ("432", "standard", "cubic", 207, 24, None),
+    ("-43m", "standard", "cubic", 215, 24, None),
+    ("m-3m", "standard", "cubic", 221, 48, None),
+]
+
+MINERAL_REGRESSION_SPECS: list[dict[str, Any]] = [
+    {
+        "name": "Турмалин",
+        "spaceGroupNumber": 160,
+        "expectedSymbol": "R3m",
+        "pointGroup": "3m",
+        "setting": "3m1",
+        "system": "trigonal",
+        "seeds": [
+            ([2, 0, -1], 3),
+            ([1, 1, 0], 6),
+            ([2, 1, -2], 6),
+        ],
+    },
+    {
+        "name": "Корунд",
+        "spaceGroupNumber": 167,
+        "expectedSymbol": "R-3c",
+        "pointGroup": "-3m",
+        "setting": "-3m1",
+        "system": "trigonal",
+        "seeds": [
+            ([1, 0, 4], 6),
+            ([1, 1, 6], 12),
+            ([2, 1, 4], 12),
+        ],
+    },
+    {
+        "name": "Кордиерит",
+        "spaceGroupNumber": 66,
+        "expectedSymbol": "Cccm",
+        "pointGroup": "mmm",
+        "setting": "standard",
+        "system": "orthorhombic",
+        "seeds": [
+            ([1, 0, 0], 2),
+            ([1, 1, 0], 4),
+            ([1, 1, 2], 8),
+        ],
+    },
+]
 
 
 def reduce_hkl(h: int, k: int, l: int) -> list[int]:
@@ -322,20 +463,382 @@ def build_case(spec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def to_matrix_tuple(mat: np.ndarray) -> MatrixTuple:
+    """Преобразует целочисленную матрицу 3x3 в неизменяемый кортеж кортежей."""
+    rounded = np.rint(mat).astype(int)
+    if not np.allclose(mat, rounded, atol=1e-8):
+        raise RuntimeError(f"Ожидалась целочисленная матрица 3x3, получено:\n{mat}")
+    return (
+        (int(rounded[0, 0]), int(rounded[0, 1]), int(rounded[0, 2])),
+        (int(rounded[1, 0]), int(rounded[1, 1]), int(rounded[1, 2])),
+        (int(rounded[2, 0]), int(rounded[2, 1]), int(rounded[2, 2])),
+    )
+
+
+def extract_direct_rotations(
+    sg: SpaceGroup,
+    basis_perm: np.ndarray | None = None,
+) -> list[np.ndarray]:
+    """Извлекает уникальные целочисленные матрицы поворота R из пространственной группы ITA."""
+    p_inv: np.ndarray | None = None
+    if basis_perm is not None:
+        p_inv = np.rint(np.linalg.inv(basis_perm.astype(float))).astype(int)
+
+    unique: set[MatrixTuple] = set()
+    for op in sg.symmetry_ops:
+        r_mat = np.rint(op.rotation_matrix).astype(int)
+        if not np.allclose(op.rotation_matrix, r_mat, atol=1e-8):
+            raise RuntimeError(
+                f"Нецелочисленная матрица вращения в группе {sg.symbol}: {op.rotation_matrix}"
+            )
+        if basis_perm is not None and p_inv is not None:
+            r_mat = basis_perm @ r_mat @ p_inv
+
+        det = int(round(float(np.linalg.det(r_mat))))
+        if det not in (-1, 1):
+            raise RuntimeError(
+                f"Недопустимый определитель det(R)={det} в группе {sg.symbol}"
+            )
+        unique.add(to_matrix_tuple(r_mat))
+
+    return [np.array(m, dtype=int) for m in sorted(unique)]
+
+
+def compute_miller_matrix(r_direct: np.ndarray) -> np.ndarray:
+    """Вычисляет матрицу преобразования индексов Миллера R_miller = round((R^-1)^T)."""
+    inv_t = np.linalg.inv(r_direct.astype(float)).T
+    r_miller = np.rint(inv_t).astype(int)
+    if not np.allclose(inv_t, r_miller, atol=1e-8):
+        raise RuntimeError(f"Матрица (R^-1)^T не целочисленная:\n{inv_t}")
+    return r_miller
+
+
+def compute_orbit(
+    miller_matrices: list[np.ndarray],
+    seed_hkl: tuple[int, int, int] | list[int],
+) -> list[list[int]]:
+    """Генерирует отсортированную орбиту уникальных целых троек [h, k, l] для грани."""
+    h_vec = np.array(seed_hkl, dtype=int)
+    orbit_set: set[tuple[int, int, int]] = set()
+    for r_miller in miller_matrices:
+        h_prime = r_miller @ h_vec
+        orbit_set.add((int(h_prime[0]), int(h_prime[1]), int(h_prime[2])))
+    return [list(item) for item in sorted(orbit_set)]
+
+
+def sample_test_lattice(system: str, setting: str) -> Lattice:
+    """Создаёт тестовую решётку данной сингонии и установки для проверки ортогональности Q = M R M^-1."""
+    if system == "triclinic":
+        return Lattice.from_parameters(5.1, 6.2, 7.3, 81.0, 85.0, 74.0, vesta=False)
+    if system == "monoclinic":
+        if setting == "unique_c":
+            return Lattice.from_parameters(5.1, 6.2, 7.3, 90.0, 90.0, 114.0, vesta=False)
+        return Lattice.from_parameters(5.1, 6.2, 7.3, 90.0, 114.0, 90.0, vesta=False)
+    if system == "orthorhombic":
+        return Lattice.from_parameters(5.1, 6.2, 7.3, 90.0, 90.0, 90.0, vesta=False)
+    if system == "tetragonal":
+        return Lattice.from_parameters(5.1, 5.1, 7.3, 90.0, 90.0, 90.0, vesta=False)
+    if system in ("trigonal", "hexagonal"):
+        return Lattice.from_parameters(5.1, 5.1, 7.3, 90.0, 90.0, 120.0, vesta=False)
+    if system == "cubic":
+        return Lattice.from_parameters(5.5, 5.5, 5.5, 90.0, 90.0, 90.0, vesta=False)
+    raise ValueError(f"Неизвестная сингония: {system}")
+
+
+def verify_cartesian_symmetry(
+    system: str,
+    setting: str,
+    direct_matrices: list[np.ndarray],
+    miller_matrices: list[np.ndarray],
+) -> None:
+    """Проверяет ортогональность декартовых операторов Q = M R M^-1 и ковариантность нормалей."""
+    lattice = sample_test_lattice(system, setting)
+    m_mat = lattice.matrix.T
+    m_inv = np.linalg.inv(m_mat)
+    m_star = lattice.reciprocal_lattice_crystallographic.matrix.T
+    identity = np.eye(3)
+
+    h_test = np.array([2.0, 1.0, 3.0])
+    g_test = m_star @ h_test
+
+    for r_dir, r_mil in zip(direct_matrices, miller_matrices, strict=True):
+        q_cart = m_mat @ r_dir.astype(float) @ m_inv
+        if not np.allclose(q_cart.T @ q_cart, identity, atol=1e-10):
+            raise RuntimeError(
+                f"Неортогональный оператор Q в {system} ({setting}):\n{q_cart}"
+            )
+        g_prime = m_star @ (r_mil.astype(float) @ h_test)
+        if not np.allclose(q_cart @ g_test, g_prime, atol=1e-10):
+            raise RuntimeError(
+                f"Нарушение тождества Q * g_hkl == g_(R_miller * hkl) в {system} ({setting})"
+            )
+
+
+def clean_sg_symbol(symbol: str) -> str:
+    """Удаляет технические суффиксы установки pymatgen (например, ':H', ':2')."""
+    return symbol.split(":")[0]
+
+
+def system_from_sg_number(sg_num: int) -> str:
+    """Возвращает каноническую сингонию по номеру пространственной группы ITA (1..230)."""
+    if 1 <= sg_num <= 2:
+        return "triclinic"
+    if 3 <= sg_num <= 15:
+        return "monoclinic"
+    if 16 <= sg_num <= 74:
+        return "orthorhombic"
+    if 75 <= sg_num <= 142:
+        return "tetragonal"
+    if 143 <= sg_num <= 167:
+        return "trigonal"
+    if 168 <= sg_num <= 194:
+        return "hexagonal"
+    if 195 <= sg_num <= 230:
+        return "cubic"
+    raise ValueError(f"Недопустимый номер пространственной группы: {sg_num}")
+
+
+def build_symmetry_cases() -> tuple[
+    list[dict[str, Any]],
+    dict[frozenset[MatrixTuple], dict[str, Any]],
+]:
+    """Строит эталоны всех 42 конфигураций точечной симметрии и индекс матричных групп."""
+    symmetry_cases: list[dict[str, Any]] = []
+    fingerprint_map: dict[frozenset[MatrixTuple], dict[str, Any]] = {}
+
+    for pg_symbol, setting, system, sg_num, expected_order, perm in SYMMETRY_CASE_SPECS:
+        sg = SpaceGroup.from_int_number(sg_num)
+        direct_matrices = extract_direct_rotations(sg, perm)
+        if len(direct_matrices) != expected_order:
+            raise RuntimeError(
+                f"Несовпадение порядка для {pg_symbol} ({setting}): "
+                f"ожидалось {expected_order}, получено {len(direct_matrices)}"
+            )
+
+        miller_matrices = [compute_miller_matrix(r) for r in direct_matrices]
+        verify_cartesian_symmetry(system, setting, direct_matrices, miller_matrices)
+
+        matrix_tuples = frozenset(to_matrix_tuple(r) for r in direct_matrices)
+        if matrix_tuples in fingerprint_map:
+            prev = fingerprint_map[matrix_tuples]
+            raise RuntimeError(
+                f"Дубликат набора матриц между {pg_symbol} ({setting}) "
+                f"и {prev['pointGroup']} ({prev['setting']})"
+            )
+
+        is_centrosymmetric = INVERSION_MATRIX in matrix_tuples
+
+        orbits: dict[str, list[list[int]]] = {}
+        for h, k, l in TEST_ORBIT_SEEDS:
+            key = f"{h},{k},{l}"
+            orbits[key] = compute_orbit(miller_matrices, (h, k, l))
+
+        entry = {
+            "pointGroup": pg_symbol,
+            "setting": setting,
+            "system": system,
+            "order": len(direct_matrices),
+            "isCentrosymmetric": is_centrosymmetric,
+            "representativeSpaceGroup": sg_num,
+            "orbits": orbits,
+        }
+        symmetry_cases.append(entry)
+        fingerprint_map[matrix_tuples] = {
+            "pointGroup": pg_symbol,
+            "setting": setting,
+            "system": system,
+            "order": len(direct_matrices),
+        }
+
+    return symmetry_cases, fingerprint_map
+
+
+def build_space_group_table(
+    fingerprint_map: dict[frozenset[MatrixTuple], dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Строит эталонную таблицу всех 230 пространственных групп ITA (1..230)."""
+    table: list[dict[str, Any]] = []
+
+    for sg_num in range(1, 231):
+        sg = SpaceGroup.from_int_number(sg_num)
+        direct_matrices = extract_direct_rotations(sg)
+        fingerprint = frozenset(to_matrix_tuple(r) for r in direct_matrices)
+
+        if fingerprint not in fingerprint_map:
+            raise RuntimeError(
+                f"Пространственная группа #{sg_num} ({sg.symbol}) не сопоставлена "
+                f"ни с одной из 42 конфигураций точечных групп."
+            )
+
+        matched = fingerprint_map[fingerprint]
+        expected_system = system_from_sg_number(sg_num)
+        if matched["system"] != expected_system:
+            raise RuntimeError(
+                f"Несовпадение сингонии для группы #{sg_num}: "
+                f"{matched['system']} != {expected_system}"
+            )
+
+        table.append(
+            {
+                "number": sg_num,
+                "symbol": clean_sg_symbol(sg.symbol),
+                "pointGroup": matched["pointGroup"],
+                "setting": matched["setting"],
+                "system": matched["system"],
+                "order": matched["order"],
+            }
+        )
+
+    return table
+
+
+def build_mineral_regression_cases() -> list[dict[str, Any]]:
+    """Строит регрессионные эталоны простых форм реальных минералов (Турмалин, Корунд, Кордиерит)."""
+    cases: list[dict[str, Any]] = []
+
+    for spec in MINERAL_REGRESSION_SPECS:
+        sg = SpaceGroup.from_int_number(spec["spaceGroupNumber"])
+        symbol = clean_sg_symbol(sg.symbol)
+        if symbol != spec["expectedSymbol"]:
+            raise RuntimeError(
+                f"Ожидался символ {spec['expectedSymbol']} для #{spec['spaceGroupNumber']}, "
+                f"получено {symbol}"
+            )
+
+        direct_matrices = extract_direct_rotations(sg)
+        miller_matrices = [compute_miller_matrix(r) for r in direct_matrices]
+
+        forms_out: list[dict[str, Any]] = []
+        orbits_out: dict[str, list[list[int]]] = {}
+
+        for seed_hkl, expected_count in spec["seeds"]:
+            orbit = compute_orbit(miller_matrices, seed_hkl)
+            if len(orbit) != expected_count:
+                raise RuntimeError(
+                    f"Несовпадение кратности формы {seed_hkl} для минерала {spec['name']}: "
+                    f"ожидалось {expected_count}, получено {len(orbit)}"
+                )
+            key = f"{seed_hkl[0]},{seed_hkl[1]},{seed_hkl[2]}"
+            orbits_out[key] = orbit
+            forms_out.append(
+                {
+                    "hkl": list(seed_hkl),
+                    "multiplicity": len(orbit),
+                    "orbit": orbit,
+                }
+            )
+
+        cases.append(
+            {
+                "name": spec["name"],
+                "spaceGroupNumber": spec["spaceGroupNumber"],
+                "spaceGroupSymbol": symbol,
+                "pointGroup": spec["pointGroup"],
+                "setting": spec["setting"],
+                "system": spec["system"],
+                "forms": forms_out,
+                "orbits": orbits_out,
+            }
+        )
+
+    return cases
+
+
+def _is_primitive_json(val: Any) -> bool:
+    return val is None or isinstance(val, (bool, int, float, str))
+
+
+def _is_int_list(val: Any) -> bool:
+    return isinstance(val, list) and all(
+        isinstance(x, int) and not isinstance(x, bool) for x in val
+    )
+
+
+def format_compact_json(value: Any, indent: int = 2, level: int = 0) -> str:
+    """Форматирует JSON с indent=2, записывая векторы, матрицы 3x3 и орбиты [h, k, l] компактно."""
+    if _is_primitive_json(value):
+        return json.dumps(value, ensure_ascii=False)
+
+    pad = " " * (indent * level)
+    child_pad = " " * (indent * (level + 1))
+
+    if isinstance(value, list):
+        if not value:
+            return "[]"
+
+        # Вектор чисел / примитивов в одну строку: [1, 0, -1]
+        if all(_is_primitive_json(item) for item in value):
+            return "[" + ", ".join(json.dumps(item, ensure_ascii=False) for item in value) + "]"
+
+        # Список целочисленных троек (орбиты [h, k, l] или пары индексов) в одну строку
+        if all(_is_int_list(item) for item in value):
+            inner = ", ".join(
+                "[" + ", ".join(str(x) for x in item) + "]" for item in value
+            )
+            return f"[{inner}]"
+
+        items_str = [format_compact_json(item, indent, level + 1) for item in value]
+        return "[\n" + ",\n".join(f"{child_pad}{s}" for s in items_str) + f"\n{pad}]"
+
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+
+        # Короткие плоские словари (например, cell и строки spaceGroupTable) — в одну строку
+        if all(_is_primitive_json(v) for v in value.values()):
+            inline = (
+                "{"
+                + ", ".join(
+                    f"{json.dumps(str(k), ensure_ascii=False)}: {json.dumps(v, ensure_ascii=False)}"
+                    for k, v in value.items()
+                )
+                + "}"
+            )
+            if len(inline) <= 125:
+                return inline
+
+        entries = [
+            f"{child_pad}{json.dumps(str(k), ensure_ascii=False)}: "
+            f"{format_compact_json(v, indent, level + 1)}"
+            for k, v in value.items()
+        ]
+        return "{\n" + ",\n".join(entries) + f"\n{pad}}}"
+
+    raise TypeError(f"Неподдерживаемый тип для JSON-сериализации: {type(value)!r}")
+
+
 def main() -> None:
-    """Генерирует и сохраняет `oracle/reference_cases.json`."""
+    """Генерирует и сохраняет `oracle/reference_cases.json` (schemaVersion = 2)."""
     lattice_cases = [build_case(spec) for spec in RAW_LATTICE_CASES]
+    symmetry_cases, fingerprint_map = build_symmetry_cases()
+    space_group_table = build_space_group_table(fingerprint_map)
+    mineral_regression_cases = build_mineral_regression_cases()
+
+    if len(symmetry_cases) != 42:
+        raise RuntimeError(f"Ожидалось 42 конфигурации симметрии, получено {len(symmetry_cases)}")
+    if len(space_group_table) != 230:
+        raise RuntimeError(f"Ожидалось 230 пространственных групп, получено {len(space_group_table)}")
+
     payload = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "latticeCases": lattice_cases,
+        "symmetryCases": symmetry_cases,
+        "spaceGroupTable": space_group_table,
+        "mineralRegressionCases": mineral_regression_cases,
     }
 
+    json_text = format_compact_json(payload, indent=2) + "\n"
+    if json.loads(json_text) != payload:
+        raise RuntimeError("Проверка целостности компактного JSON не пройдена.")
+
     out_path = Path(__file__).resolve().parent / "reference_cases.json"
-    out_path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
+    out_path.write_text(json_text, encoding="utf-8")
+    print(
+        f"Сгенерировано: latticeCases={len(lattice_cases)}, "
+        f"symmetryCases={len(symmetry_cases)}, "
+        f"spaceGroupTable={len(space_group_table)}, "
+        f"mineralRegressionCases={len(mineral_regression_cases)} -> {out_path}"
     )
-    print(f"Сгенерировано кейсов решётки: {len(lattice_cases)} -> {out_path}")
 
 
 if __name__ == "__main__":

@@ -59,3 +59,139 @@ export interface PlaneGeometry {
   /** Единичная внешняя нормаль `n_hkl` к грани в декартовых координатах. */
   readonly normal: Vec3;
 }
+
+/** Кристаллографическая сингония (система). */
+export type CrystalSystem =
+  | 'triclinic'
+  | 'monoclinic'
+  | 'orthorhombic'
+  | 'tetragonal'
+  | 'trigonal'
+  | 'hexagonal'
+  | 'cubic';
+
+/** Канонический символ одной из 32 кристаллографических точечных групп по Герману — Могену. */
+export type PointGroupSymbol =
+  | '1'
+  | '-1'
+  | '2'
+  | 'm'
+  | '2/m'
+  | '222'
+  | 'mm2'
+  | 'mmm'
+  | '4'
+  | '-4'
+  | '4/m'
+  | '422'
+  | '4mm'
+  | '-42m'
+  | '4/mmm'
+  | '3'
+  | '-3'
+  | '32'
+  | '3m'
+  | '-3m'
+  | '6'
+  | '-6'
+  | '6/m'
+  | '622'
+  | '6mm'
+  | '-6m2'
+  | '6/mmm'
+  | '23'
+  | 'm-3'
+  | '432'
+  | '-43m'
+  | 'm-3m';
+
+/** Кристаллографическая установка (ориентация элементов симметрии относительно осей решётки). */
+export type SymmetrySetting =
+  | 'standard'
+  | 'unique_b'
+  | 'unique_c'
+  | 'mm2'
+  | 'm2m'
+  | '2mm'
+  | '-42m'
+  | '-4m2'
+  | '321'
+  | '312'
+  | '3m1'
+  | '31m'
+  | '-3m1'
+  | '-31m'
+  | '-6m2'
+  | '-62m';
+
+/** Операция точечной симметрии в базисах прямой и обратной решётки. */
+export interface SymmetryOperation {
+  /** Целочисленная матрица `R` преобразования дробных координат прямой решётки (`x' = R · x`). */
+  readonly directMatrix: Mat3;
+  /** Целочисленная матрица `(R⁻¹)ᵀ` преобразования индексов Миллера (`h' = (R⁻¹)ᵀ · h`). */
+  readonly millerMatrix: Mat3;
+  /** Определитель матрицы операции (`+1` — собственное вращение, `-1` — несобственное). */
+  readonly det: 1 | -1;
+  /** Порядок элемента симметрии (`R^order = I`). */
+  readonly order: 1 | 2 | 3 | 4 | 6;
+}
+
+/** Полное описание точечной кристаллографической группы в выбранной установке. */
+export interface PointGroupData {
+  /** Канонический символ точечной группы по Герману — Могену. */
+  readonly symbol: PointGroupSymbol;
+  /** Активная кристаллографическая установка группы. */
+  readonly setting: SymmetrySetting;
+  /** Кристаллографическая сингония. */
+  readonly system: CrystalSystem;
+  /** Обозначение точечной группы по Шёнфлису (например, `C3v`, `D3d`, `Oh`). */
+  readonly schoenflies: string;
+  /** Лауэвский класс (центросимметричная надгруппа данной точечной группы). */
+  readonly laueClass: PointGroupSymbol;
+  /** Порядок точечной группы (число операций симметрии). */
+  readonly order: number;
+  /** Признак наличия центра инверсии (`-1`). */
+  readonly isCentrosymmetric: boolean;
+  /** Признак полярности группы (наличие инвариантного полярного направления). */
+  readonly isPolar: boolean;
+  /** Полный список операций симметрии группы (начиная с тождественной `I`). */
+  readonly operations: readonly SymmetryOperation[];
+}
+
+/** Справочная запись одной из 230 пространственных групп по таблицам ITA. */
+export interface SpaceGroupEntry {
+  /** Номер пространственной группы по International Tables for Crystallography (`1..230`). */
+  readonly number: number;
+  /** Стандартный символ пространственной группы по Герману — Могену (например, `R-3c`, `Cccm`). */
+  readonly symbol: string;
+  /** Соответствующая каноническая точечная группа (`PointGroupSymbol`). */
+  readonly pointGroup: PointGroupSymbol;
+  /** Кристаллографическая установка точечной группы для данной пространственной группы. */
+  readonly setting: SymmetrySetting;
+  /** Кристаллографическая сингония. */
+  readonly system: CrystalSystem;
+}
+
+/** Результат распознавания входного обозначения точечной или пространственной группы. */
+export interface ResolvedSymmetry {
+  /** Исходная строка запроса (символ или номер группы). */
+  readonly input: string;
+  /** Источник распознавания (`'point-group'` или `'space-group'`). */
+  readonly source: 'point-group' | 'space-group';
+  /** Метаданные пространственной группы (заполнены при `source === 'space-group'`). */
+  readonly spaceGroup?: SpaceGroupEntry;
+  /** Развёрнутые данные соответствующей точечной группы с матрицами операций. */
+  readonly pointGroup: PointGroupData;
+}
+
+/** Симметрийные ограничения на линейные и угловые параметры элементарной ячейки. */
+export interface CellConstraints {
+  /** Кристаллографическая сингония. */
+  readonly system: CrystalSystem;
+  /** Активная кристаллографическая установка. */
+  readonly setting: SymmetrySetting;
+  /** Группы попарно равных рёбер ячейки (например, `[['a', 'b']]` или `[['a', 'b', 'c']]`). */
+  readonly equalLengths: readonly (readonly ('a' | 'b' | 'c')[])[];
+  /** Фиксированные по симметрии углы ячейки в градусах (например, `{ alpha: 90, beta: 90, gamma: 120 }`). */
+  readonly fixedAngles: Readonly<Partial<Record<'alpha' | 'beta' | 'gamma', number>>>;
+}

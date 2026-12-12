@@ -9,6 +9,14 @@ export type {
   UnitCellParams,
   LatticeData,
   PlaneGeometry,
+  CrystalSystem,
+  PointGroupSymbol,
+  SymmetrySetting,
+  SymmetryOperation,
+  PointGroupData,
+  SpaceGroupEntry,
+  ResolvedSymmetry,
+  CellConstraints,
 } from './types';
 
 export {
@@ -20,3 +28,19 @@ export {
   interplanarAngle,
   directToCartesian,
 } from './lattice';
+
+export {
+  POINT_GROUP_LIST,
+  SPACE_GROUP_LIST,
+  getAvailableSettings,
+  getDefaultSetting,
+  getPointGroup,
+  getSpaceGroupByNumber,
+  getSpaceGroupBySymbol,
+  resolveSymmetry,
+  generateMillerOrbit,
+  generateSimpleFormPlanes,
+  getCellConstraints,
+  checkCellCompatibility,
+} from './symmetry';
+export type { MillerOrbitOptions } from './symmetry';

@@ -8,3 +8,4 @@ __pycache__/
 docs/assets/
 *.png
 *.svg
+oracle/reference_cases.json
