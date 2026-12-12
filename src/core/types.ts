@@ -267,3 +267,119 @@ export interface CrystalMesh {
   /** Внешние нормали выживших граней стартового куба при `isClosed === false` (при `isClosed === true` или пустом входе — `[]`). */
   readonly openDirections: readonly Vec3[];
 }
+
+/** Полусфера сферы проекций для полюса грани (`'upper'`, `'lower'` или `'equator'`). */
+export type StereoHemisphere = 'upper' | 'lower' | 'equator';
+
+/** Графический символ отображения полюса на стереограмме (`'both'` для совпавшей пары `⊙`). */
+export type StereoDisplaySymbol = 'upper' | 'lower' | 'equator' | 'both';
+
+/** Сферические и 2D-координаты точки на единичном круге гномостереографической проекции. */
+export interface ProjectedPoint {
+  /** Горизонтальная 2D-координата на единичном круге (вправо вдоль декартовой оси `+Y`). */
+  readonly x: number;
+  /** Вертикальная 2D-координата на единичном круге (вниз вдоль декартовой оси `+X`). */
+  readonly y: number;
+  /** Полярное расстояние `rho` от оси `+Z` в градусах на отрезке `[0, 180]`. */
+  readonly rho: number;
+  /** Азимутальный угол `phi` в градусах в полуинтервале `[0, 360)` от `+Y` по часовой стрелке к `+X`. */
+  readonly phi: number;
+  /** Принадлежность полюса верхней полусфере, нижней полусфере или экватору. */
+  readonly hemisphere: StereoHemisphere;
+}
+
+/** Полюс кристаллографической грани `(hkl)` на гномостереографической проекции. */
+export interface StereoPole {
+  /** Порядковый индекс полюса в массиве `StereoProjectionData.poles`. */
+  readonly poleIndex: number;
+  /** Идентификатор исходной простой формы `SimpleFormInput.id`. */
+  readonly formId: string;
+  /** Целочисленные индексы Миллера данной грани `(h, k, l)`. */
+  readonly hkl: MillerIndices;
+  /** Единичная внешняя нормаль к грани в декартовых координатах. */
+  readonly normal: Vec3;
+  /** Цвет полюса, унаследованный от простой формы. */
+  readonly color: string;
+  /** Горизонтальная координата на единичном круге (`x` вправо вдоль `+Y`). */
+  readonly x: number;
+  /** Вертикальная координата на единичном круге (`y` вниз вдоль `+X`). */
+  readonly y: number;
+  /** Полярное расстояние `rho` в градусах (`[0, 180]`). */
+  readonly rho: number;
+  /** Азимут `phi` в градусах (`[0, 360)`) от `+Y` по часовой стрелке к `+X`. */
+  readonly phi: number;
+  /** Исходная полусфера полюса (`'upper'`, `'lower'` или `'equator'`). */
+  readonly hemisphere: StereoHemisphere;
+  /** Символ отрисовки полюса (`'both'` для `⊙` при совпадении верхнего и нижнего полюсов). */
+  readonly displaySymbol: StereoDisplaySymbol;
+  /** Индекс парного полюса противоположной полусферы с теми же `(x, y)` (`null`, если пары нет). */
+  readonly pairedPoleIndex: number | null;
+  /** Признак физического присутствия грани на построенном 3D-многограннике. */
+  readonly isPresentOnMesh: boolean;
+  /** Индекс соответствующей грани в `CrystalMesh.faces` (`null`, если меш не передан или грань поглощена). */
+  readonly faceIndex: number | null;
+  /** Площадь соответствующей грани на многограннике (`0`, если грань поглощена или меш не передан). */
+  readonly faceArea: number;
+}
+
+/** Геометрический след большого круга (плоскости симметрии `m` или пояса `[uvw]`) для отрисовки в SVG. */
+export type GreatCircleTrace =
+  | {
+      /** Горизонтальная плоскость `Z = 0` (совпадает с внешней окружностью проекций радиуса `1`). */
+      readonly kind: 'circle';
+      readonly cx: 0;
+      readonly cy: 0;
+      readonly radius: 1;
+    }
+  | {
+      /** Вертикальная плоскость, проходящая через ось `Z` (прямой диаметр единичного круга). */
+      readonly kind: 'diameter';
+      readonly start: readonly [number, number];
+      readonly end: readonly [number, number];
+    }
+  | {
+      /** Наклонная плоскость (круговая дуга большого круга на верхней полусфере). */
+      readonly kind: 'arc';
+      readonly cx: number;
+      readonly cy: number;
+      readonly radius: number;
+      readonly start: readonly [number, number];
+      readonly end: readonly [number, number];
+      readonly midpoint: readonly [number, number];
+      readonly largeArcFlag: 0;
+      readonly sweepFlag: 0 | 1;
+    };
+
+/** Проекция плоскости зеркальной симметрии `m` на стереограмму. */
+export interface MirrorPlaneProjection {
+  /** Канонизированная единичная декартова нормаль плоскости симметрии. */
+  readonly normal: Vec3;
+  /** Геометрический след плоскости на единичном круге проекций. */
+  readonly trace: GreatCircleTrace;
+}
+
+/** Выход собственной или инверсионной оси симметрии на гномостереографической проекции. */
+export interface SymmetryAxisProjection {
+  /** Кристаллографический порядок оси (`2`, `3`, `4` или `6`). */
+  readonly order: 2 | 3 | 4 | 6;
+  /** Признак инверсионной оси (`true` для `-3`, `-4`, `-6`; `false` для собственных осей). */
+  readonly isRotoinversion: boolean;
+  /** Канонизированный единичный декартов вектор направления оси (в верхней полусфере или на полуэкваторе). */
+  readonly direction: Vec3;
+  /** Горизонтальная 2D-координата выхода оси на единичном круге. */
+  readonly x: number;
+  /** Вертикальная 2D-координата выхода оси на единичном круге. */
+  readonly y: number;
+  /** Признак горизонтальной оси (при `true` ось выходит на экваторе в двух точках `(x, y)` и `(-x, -y)`). */
+  readonly isEquatorial: boolean;
+}
+
+/** Полный набор данных гномостереографической проекции кристалла и элементов его точечной симметрии. */
+export interface StereoProjectionData {
+  /** Полюсы всех граней простых форм с углами, координатами и связью с 3D-мешем. */
+  readonly poles: readonly StereoPole[];
+  /** Следы всех плоскостей зеркальной симметрии `m` точечной группы. */
+  readonly mirrorPlanes: readonly MirrorPlaneProjection[];
+  /** Выходы всех уникальных осей вращения и инверсионных осей точечной группы. */
+  readonly rotationAxes: readonly SymmetryAxisProjection[];
+}

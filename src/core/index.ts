@@ -21,6 +21,14 @@ export type {
   HalfSpacePlane,
   CrystalFace,
   CrystalMesh,
+  StereoHemisphere,
+  StereoDisplaySymbol,
+  ProjectedPoint,
+  StereoPole,
+  GreatCircleTrace,
+  MirrorPlaneProjection,
+  SymmetryAxisProjection,
+  StereoProjectionData,
 } from './types';
 
 export {
@@ -51,3 +59,11 @@ export type { MillerOrbitOptions } from './symmetry';
 
 export { expandFormsToPlanes, buildWulffMesh } from './wulff';
 export type { WulffOptions } from './wulff';
+
+export {
+  projectNormalToStereo,
+  computeGreatCircleTrace,
+  computeZoneCircle,
+  extractSymmetryElements,
+  buildStereoProjection,
+} from './projection';
