@@ -32,3 +32,21 @@ export { MincrystImportModal } from './MincrystImportModal';
 
 export type { FormsAndZonesPanelProps } from './FormsAndZonesPanel';
 export { FormsAndZonesPanel } from './FormsAndZonesPanel';
+
+export type { ExportLegendEntry, ExportMetadata } from './exportUtils';
+export {
+  escapeXml,
+  formatCellSummary,
+  buildExportFilename,
+  buildLegendEntries,
+  composeStandaloneReportSvg,
+  serializeSvgInnerMarkup,
+  triggerBlobDownload,
+  exportStereoSvg,
+  exportStereoPng,
+  exportCrystal3DPng,
+  exportCombinedReportPng,
+} from './exportUtils';
+
+export type { ExportToolbarProps } from './ExportToolbar';
+export { ExportToolbar } from './ExportToolbar';

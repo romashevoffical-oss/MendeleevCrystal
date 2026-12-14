@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type * as React from 'react';
 import {
   AlertTriangle,
@@ -38,12 +38,18 @@ import type {
 import {
   CRYSTAL_SYSTEM_LABELS_RU,
   CellSymmetryEditor,
+  ExportToolbar,
   FormsAndZonesPanel,
   MINERAL_PRESETS,
   MincrystImportModal,
+  buildLegendEntries,
   enforceCellConstraints,
 } from './ui/index';
-import type { MineralPreset } from './ui/index';
+import type {
+  ExportLegendEntry,
+  ExportMetadata,
+  MineralPreset,
+} from './ui/index';
 
 /** Кнопки стандартных кристаллографических ракурсов 3D-камеры. */
 const CAMERA_PRESET_BUTTONS: readonly {
@@ -200,6 +206,8 @@ export function App(): React.JSX.Element {
   const [selectedPoleIndex, setSelectedPoleIndex] = useState<number | null>(
     null,
   );
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
 
   const activePreset: MineralPreset = useMemo(
     () =>
@@ -508,6 +516,52 @@ export function App(): React.JSX.Element {
   const supportsBravaisMiller =
     crystalSystem === 'trigonal' || crystalSystem === 'hexagonal';
 
+  const exportMetadata = useMemo((): ExportMetadata => {
+    if (crystal === null) {
+      return {
+        title: activePreset.name,
+        symmetryLabel: String(symmetry),
+        cell,
+        isClosed: false,
+        vertexCount: 0,
+        edgeCount: 0,
+        faceCount: 0,
+        volume: null,
+        surfaceArea: null,
+      };
+    }
+    return {
+      title: activePreset.name,
+      symmetryLabel: formatSymmetryBadge(crystal.symmetry),
+      cell,
+      isClosed: crystal.mesh.isClosed,
+      vertexCount: crystal.mesh.vertices.length,
+      edgeCount: crystal.mesh.edges.length,
+      faceCount: crystal.mesh.faces.length,
+      volume: crystal.mesh.volume,
+      surfaceArea: crystal.mesh.surfaceArea,
+    };
+  }, [crystal, activePreset.name, symmetry, cell]);
+
+  const legendEntries = useMemo((): readonly ExportLegendEntry[] => {
+    if (crystal === null) {
+      return [];
+    }
+    return buildLegendEntries(
+      forms,
+      crystalSystem,
+      stereoSettings.useBravaisMillerLabels,
+      formMultiplicityMap,
+      crystal.diagnostics.degenerateFormIds,
+    );
+  }, [
+    crystal,
+    forms,
+    crystalSystem,
+    stereoSettings.useBravaisMillerLabels,
+    formMultiplicityMap,
+  ]);
+
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       {/* 1. Компактная верхняя шапка */}
@@ -572,19 +626,28 @@ export function App(): React.JSX.Element {
             </nav>
           </div>
 
-          {/* Подстрока активного пресета и живых параметров элементарной ячейки */}
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-slate-100 pt-2 text-xs text-slate-600">
-            <p className="truncate">
+          {/* Подстрока активного пресета, живых параметров ячейки и экспорта в 1 клик */}
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-slate-100 pt-2 text-xs text-slate-600">
+            <p className="min-w-[220px] flex-1 truncate">
               <span className="font-semibold text-slate-800">
                 {activePreset.formula}
               </span>
               <span className="mx-1.5 text-slate-300">·</span>
               <span>{activePreset.description}</span>
             </p>
-            <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-              a={cell.a} b={cell.b} c={cell.c} Å · α={cell.alpha}° β=
-              {cell.beta}° γ={cell.gamma}°
-            </span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                a={cell.a} b={cell.b} c={cell.c} Å · α={cell.alpha}° β=
+                {cell.beta}° γ={cell.gamma}°
+              </span>
+              <ExportToolbar
+                canvasRef={canvasRef}
+                svgRef={svgRef}
+                metadata={exportMetadata}
+                legendEntries={legendEntries}
+                disabled={crystal === null}
+              />
+            </div>
           </div>
         </div>
       </header>
@@ -778,6 +841,7 @@ export function App(): React.JSX.Element {
                       cameraPreset={cameraPreset}
                       onHoverPole={setHoveredPoleIndex}
                       onSelectPole={setSelectedPoleIndex}
+                      canvasRef={canvasRef}
                     />
                   </div>
 
@@ -949,6 +1013,7 @@ export function App(): React.JSX.Element {
                         zones={zones}
                         onHoverPole={setHoveredPoleIndex}
                         onSelectPole={setSelectedPoleIndex}
+                        svgRef={svgRef}
                       />
                     </div>
                   </div>
