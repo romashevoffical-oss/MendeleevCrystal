@@ -29,6 +29,9 @@ export type {
   MirrorPlaneProjection,
   SymmetryAxisProjection,
   StereoProjectionData,
+  CrystalInput,
+  CrystalDiagnostics,
+  CrystalOutput,
 } from './types';
 
 export {
@@ -67,3 +70,5 @@ export {
   extractSymmetryElements,
   buildStereoProjection,
 } from './projection';
+
+export { suggestClosingForms, buildCrystal } from './crystal';

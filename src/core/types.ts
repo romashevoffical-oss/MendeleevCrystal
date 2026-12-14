@@ -383,3 +383,43 @@ export interface StereoProjectionData {
   /** Выходы всех уникальных осей вращения и инверсионных осей точечной группы. */
   readonly rotationAxes: readonly SymmetryAxisProjection[];
 }
+
+/** Входные данные верхнего уровня для полного расчёта морфологии и проекции кристалла. */
+export interface CrystalInput {
+  /** Линейные (в Å) и угловые (в градусах) параметры элементарной ячейки. */
+  readonly cell: UnitCellParams;
+  /** Обозначение точечной или пространственной группы (символ Германа — Могена или номер ITA `1..230`). */
+  readonly symmetry: string | number;
+  /** Опциональная кристаллографическая установка (например, `'3m1'`/`'31m'`, `'unique_b'`/`'unique_c'`). */
+  readonly setting?: SymmetrySetting;
+  /** Упорядоченный список простых кристаллографических форм `{hkl}`. */
+  readonly forms: readonly SimpleFormInput[];
+}
+
+/** Сводная диагностика корректности ячейки, замкнутости многогранника и поглощения простых форм. */
+export interface CrystalDiagnostics {
+  /** Признак замкнутости построенного 3D-многогранника (`false` для открытых комбинаций и при отсутствии видимых форм). */
+  readonly isClosed: boolean;
+  /** Предупреждения о несоответствии параметров ячейки ограничениям сингонии (не блокируют расчёт). */
+  readonly cellWarnings: readonly string[];
+  /** Идентификаторы видимых форм (`visible: true`), полностью поглощённых другими гранями. */
+  readonly degenerateFormIds: readonly string[];
+  /** Минимальный набор простых форм `{hkl}`, добавление которых замыкает открытый кристалл (`[]`, если кристалл замкнут или нет видимых форм). */
+  readonly suggestedClosingForms: readonly MillerIndices[];
+  /** Сводный список человекочитаемых диагностических предупреждений на русском языке для интерфейса. */
+  readonly warnings: readonly string[];
+}
+
+/** Полный сериализуемый результат работы математического ядра MendeleevCrystal. */
+export interface CrystalOutput {
+  /** Метрический тензор и матрицы прямой (`M`) и обратной (`M*`) решёток. */
+  readonly lattice: LatticeData;
+  /** Результат распознавания точечной или пространственной группы симметрии. */
+  readonly symmetry: ResolvedSymmetry;
+  /** Выпуклый 3D-многогранник Вульфа с вершинами, гранями CCW, рёбрами и объёмом. */
+  readonly mesh: CrystalMesh;
+  /** Данные гномостереографической 2D-проекции полюсов граней и элементов симметрии. */
+  readonly projection: StereoProjectionData;
+  /** Диагностические флаги, рекомендации закрывающих форм и список предупреждений. */
+  readonly diagnostics: CrystalDiagnostics;
+}
