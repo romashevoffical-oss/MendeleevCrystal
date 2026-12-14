@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type * as React from 'react';
 import * as THREE from 'three';
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls.js';
 import type { CrystalMesh, LatticeData, StereoPole } from '../core/index';
 import {
   buildCrystalGeometryBuffers,
@@ -27,26 +27,22 @@ const PERSPECTIVE_FOV_DEG = 38;
 const CAMERA_NEAR = 0.01;
 /** Дальняя плоскость отсечения камер Three.js. */
 const CAMERA_FAR = 500;
-/** Минимальная дистанция `OrbitControls` для перспективной камеры. */
-const CONTROLS_MIN_DISTANCE = 0.3;
-/** Максимальная дистанция `OrbitControls` для перспективной камеры. */
+/** Скорость экранного трекбол-вращения `TrackballControls`. */
+const TRACKBALL_ROTATE_SPEED = 2.6;
+/** Скорость масштабирования колёсиком `TrackballControls`. */
+const TRACKBALL_ZOOM_SPEED = 1.15;
+/** Скорость панорамирования правой кнопкой `TrackballControls`. */
+const TRACKBALL_PAN_SPEED = 0.7;
+/** Коэффициент плавного затухания инерции вращения `TrackballControls`. */
+const TRACKBALL_DAMPING_FACTOR = 0.18;
+/** Минимальная дистанция камеры `TrackballControls`. */
+const CONTROLS_MIN_DISTANCE = 0.4;
+/** Максимальная дистанция камеры `TrackballControls`. */
 const CONTROLS_MAX_DISTANCE = 100;
-/** Минимальный зум `OrbitControls` для ортографической камеры (защита от деления на ноль). */
-const CONTROLS_MIN_ZOOM = 0.05;
-/** Максимальный зум `OrbitControls` для ортографической камеры. */
-const CONTROLS_MAX_ZOOM = 50;
+/** Нижняя граница зума ортографической камеры при пересчёте дистанции (защита от деления на ноль). */
+const MIN_ORTHO_ZOOM = 0.05;
 /** Максимальное смещение курсора (в px), при котором `pointerup` считается кликом, а не вращением. */
 const CLICK_DRAG_THRESHOLD_PX = 5;
-/** Базовая поза единичного масштаба для согласованного пересчёта `orthoHalfSize ↔ distance`. */
-const UNIT_REFERENCE_POSE = computeCameraPresetPose('isometric', 1);
-/** Отношение ортографического полуразмера к дистанции камеры в эталонной позе. */
-const ORTHO_HALF_SIZE_PER_UNIT_DISTANCE =
-  UNIT_REFERENCE_POSE.orthoHalfSize /
-  Math.hypot(
-    UNIT_REFERENCE_POSE.position[0],
-    UNIT_REFERENCE_POSE.position[1],
-    UNIT_REFERENCE_POSE.position[2],
-  );
 /** Базовый вектор `+Y` для ориентации `ConeGeometry` кватернионом вдоль оси. */
 const CONE_BASE_UP_AXIS = new THREE.Vector3(0, 1, 0);
 
@@ -83,7 +79,7 @@ interface CrystalSceneContext {
   readonly renderer: THREE.WebGLRenderer;
   readonly orthoCamera: THREE.OrthographicCamera;
   readonly perspCamera: THREE.PerspectiveCamera;
-  readonly controls: OrbitControls;
+  readonly controls: TrackballControls;
   readonly crystalMesh: THREE.Mesh<
     THREE.BufferGeometry,
     THREE.MeshStandardMaterial
@@ -134,7 +130,6 @@ function updateOrthographicFrustum(
     safeAspect >= 1 ? safeHalfSize * safeAspect : safeHalfSize;
   const halfHeight =
     safeAspect >= 1 ? safeHalfSize : safeHalfSize / safeAspect;
-
   camera.left = -halfWidth;
   camera.right = halfWidth;
   camera.top = halfHeight;
@@ -142,7 +137,10 @@ function updateOrthographicFrustum(
   camera.updateProjectionMatrix();
 }
 
-/** Применяет предустановленную позу `CameraPresetPose` одновременно к обеим камерам и `OrbitControls`. */
+/**
+ * Применяет предустановленную позу `CameraPresetPose` одновременно к обеим камерам
+ * и мгновенно гасит остаточную инерцию `TrackballControls`.
+ */
 function applyCameraPresetPose(
   ctx: CrystalSceneContext,
   pose: CameraPresetPose,
@@ -168,9 +166,9 @@ function applyCameraPresetPose(
   perspCamera.updateProjectionMatrix();
 
   controls.target.set(tx, ty, tz);
-  controls.saveState();
-  controls.reset();
+  controls.staticMoving = true;
   controls.update();
+  controls.staticMoving = false;
 }
 
 /** Создаёт 3D-спрайт подписи кристаллографической оси (`a`, `b`, `c`) на базе `THREE.CanvasTexture`. */
@@ -183,22 +181,18 @@ function createAxisLabelSprite(
   const canvas = document.createElement('canvas');
   canvas.width = canvasSize;
   canvas.height = canvasSize;
-
   const ctx2d = canvas.getContext('2d');
   if (ctx2d !== null) {
     const center = canvasSize / 2;
     const radius = 52;
     ctx2d.clearRect(0, 0, canvasSize, canvasSize);
-
     ctx2d.beginPath();
     ctx2d.arc(center, center, radius, 0, Math.PI * 2);
     ctx2d.fillStyle = '#ffffff';
     ctx2d.fill();
-
     ctx2d.lineWidth = 9;
     ctx2d.strokeStyle = color;
     ctx2d.stroke();
-
     ctx2d.fillStyle = color;
     ctx2d.font =
       '700 64px ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
@@ -206,18 +200,15 @@ function createAxisLabelSprite(
     ctx2d.textBaseline = 'middle';
     ctx2d.fillText(axisLabel, center, center + 2);
   }
-
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.needsUpdate = true;
-
   const material = new THREE.SpriteMaterial({
     map: texture,
     transparent: true,
     depthTest: false,
     depthWrite: false,
   });
-
   const sprite = new THREE.Sprite(material);
   sprite.renderOrder = 10;
   sprite.scale.set(worldScale, worldScale, 1);
@@ -256,7 +247,6 @@ function appendAxisObjects(
   const coneMaterial = new THREE.MeshBasicMaterial({ color: spec.color });
   const coneMesh = new THREE.Mesh(coneGeometry, coneMaterial);
   coneMesh.position.set(spec.end[0], spec.end[1], spec.end[2]);
-
   const axisDir = new THREE.Vector3(
     spec.direction[0],
     spec.direction[1],
@@ -309,8 +299,8 @@ function disposeAxesGroupChildren(axesGroup: THREE.Group): void {
  * Интерактивный 3D-рендерер выпуклого многогранника кристалла на Three.js (`Z-up`).
  *
  * Отображает грани полиэдра Вульфа с плоским затенением, каркас рёбер, векторы внешних нормалей,
- * кристаллографические базисные оси `a, b, c`, контур активной грани и поддерживает двустороннюю
- * интерактивную подсветку и выбор граней через `THREE.Raycaster`.
+ * кристаллографические базисные оси `a, b, c`, контур активной грани и поддерживает свободное
+ * трекбол-вращение (`TrackballControls`) без gimbal lock и двустороннюю подсветку через `THREE.Raycaster`.
  */
 export function CrystalCanvas({
   mesh,
@@ -363,7 +353,7 @@ export function CrystalCanvas({
     cameraPreset,
   ]);
 
-  // 1. Инициализация WebGL-сцены, освещения, камер, OrbitControls, ResizeObserver и Raycaster
+  // 1. Инициализация WebGL-сцены, освещения, камер, TrackballControls, ResizeObserver и Raycaster
   useEffect(() => {
     const container = containerRef.current;
     if (container === null) {
@@ -437,14 +427,17 @@ export function CrystalCanvas({
     const initialActiveCamera =
       initialCameraMode === 'perspective' ? perspCamera : orthoCamera;
 
-    const controls = new OrbitControls(initialActiveCamera, domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.08;
-    controls.enablePan = true;
+    const controls = new TrackballControls(initialActiveCamera, domElement);
+    controls.rotateSpeed = TRACKBALL_ROTATE_SPEED;
+    controls.zoomSpeed = TRACKBALL_ZOOM_SPEED;
+    controls.panSpeed = TRACKBALL_PAN_SPEED;
+    controls.noZoom = false;
+    controls.noPan = false;
+    controls.staticMoving = false;
+    controls.dynamicDampingFactor = TRACKBALL_DAMPING_FACTOR;
     controls.minDistance = CONTROLS_MIN_DISTANCE;
     controls.maxDistance = CONTROLS_MAX_DISTANCE;
-    controls.minZoom = CONTROLS_MIN_ZOOM;
-    controls.maxZoom = CONTROLS_MAX_ZOOM;
+    controls.handleResize();
 
     // Объекты геометрии кристалла, рёбер, нормалей, контура выделения и осей
     const crystalMaterial = new THREE.MeshStandardMaterial({
@@ -524,7 +517,7 @@ export function CrystalCanvas({
       ctx.renderer.render(ctx.scene, activeCam);
     };
 
-    // Отслеживание размеров контейнера через ResizeObserver
+    // Отслеживание размеров контейнера и позиции холста для TrackballControls
     const syncContainerSize = (rawWidth: number, rawHeight: number): void => {
       if (rawWidth <= 0 || rawHeight <= 0) {
         return;
@@ -532,12 +525,12 @@ export function CrystalCanvas({
       const w = Math.max(1, Math.round(rawWidth));
       const h = Math.max(1, Math.round(rawHeight));
       const nextAspect = w / h;
-
       ctx.aspect = nextAspect;
       ctx.renderer.setSize(w, h, false);
       ctx.perspCamera.aspect = nextAspect;
       ctx.perspCamera.updateProjectionMatrix();
       updateOrthographicFrustum(ctx.orthoCamera, ctx.orthoHalfSize, nextAspect);
+      ctx.controls.handleResize();
       renderActiveCamera();
     };
 
@@ -555,6 +548,15 @@ export function CrystalCanvas({
           })
         : null;
     resizeObserver?.observe(container);
+
+    const handleControlsResize = (): void => {
+      ctx.controls.handleResize();
+    };
+    window.addEventListener('resize', handleControlsResize);
+    window.addEventListener('scroll', handleControlsResize, {
+      passive: true,
+      capture: true,
+    });
 
     // Raycaster и обработчики мыши / указателя
     const raycaster = new THREE.Raycaster();
@@ -577,11 +579,9 @@ export function CrystalCanvas({
       }
       ndcPointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
       ndcPointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
-
       const activeCam =
         ctx.cameraMode === 'perspective' ? ctx.perspCamera : ctx.orthoCamera;
       raycaster.setFromCamera(ndcPointer, activeCam);
-
       const hits = raycaster.intersectObject(ctx.crystalMesh, false);
       const hit = hits[0];
       const triToPole = triangleToPoleIndexRef.current;
@@ -625,7 +625,6 @@ export function CrystalCanvas({
       const startButton = pointerDownButton;
       isPointerDown = false;
       pointerDownButton = -1;
-
       if (wasDown && startButton === 0 && e.button === 0) {
         const deltaPx = Math.hypot(e.clientX - startX, e.clientY - startY);
         if (deltaPx < CLICK_DRAG_THRESHOLD_PX) {
@@ -638,7 +637,6 @@ export function CrystalCanvas({
           return;
         }
       }
-
       const hoveredPole = raycastPoleIndex(e.clientX, e.clientY);
       domElement.style.cursor = hoveredPole !== null ? 'pointer' : 'grab';
       if (hoveredPole !== lastHoveredRef.current) {
@@ -674,16 +672,15 @@ export function CrystalCanvas({
     return () => {
       window.cancelAnimationFrame(animationFrameId);
       resizeObserver?.disconnect();
-
+      window.removeEventListener('resize', handleControlsResize);
+      window.removeEventListener('scroll', handleControlsResize, true);
       domElement.removeEventListener('pointerdown', handlePointerDown);
       domElement.removeEventListener('pointermove', handlePointerMove);
       domElement.removeEventListener('pointerup', handlePointerUp);
       domElement.removeEventListener('pointerleave', handlePointerLeave);
       domElement.removeEventListener('pointercancel', handlePointerLeave);
-
       controls.dispose();
       disposeAxesGroupChildren(axesGroup);
-
       crystalMesh.geometry.dispose();
       crystalMaterial.dispose();
       edgesLines.geometry.dispose();
@@ -692,12 +689,10 @@ export function CrystalCanvas({
       normalsMaterial.dispose();
       outlineLines.geometry.dispose();
       outlineMaterial.dispose();
-
       renderer.dispose();
       if (domElement.parentNode === container) {
         container.removeChild(domElement);
       }
-
       sceneContextRef.current = null;
       lastAppliedNonceRef.current = undefined;
       lastHoveredRef.current = null;
@@ -722,7 +717,6 @@ export function CrystalCanvas({
     if (ctx === null) {
       return;
     }
-
     const buffers = buildCrystalGeometryBuffers(mesh, poles);
     triangleToPoleIndexRef.current = buffers.triangleToPoleIndex;
 
@@ -782,7 +776,6 @@ export function CrystalCanvas({
     if (ctx === null) {
       return;
     }
-
     const colors = buildFaceColorBuffer(
       mesh,
       poles,
@@ -804,9 +797,10 @@ export function CrystalCanvas({
     const activePoleIndex =
       highlight.hoveredPoleIndex ?? highlight.selectedPoleIndex;
     const activeFaceIndex =
-      activePoleIndex !== null ? (poles[activePoleIndex]?.faceIndex ?? null) : null;
+      activePoleIndex !== null
+        ? (poles[activePoleIndex]?.faceIndex ?? null)
+        : null;
     const outlinePositions = buildFaceOutlinePositions(mesh, activeFaceIndex);
-
     const prevOutlineGeo = ctx.outlineLines.geometry;
     const nextOutlineGeo = new THREE.BufferGeometry();
     if (outlinePositions.length > 0) {
@@ -826,7 +820,6 @@ export function CrystalCanvas({
     if (ctx === null) {
       return;
     }
-
     const { crystalMaterial, edgesLines, normalsLines } = ctx;
     crystalMaterial.transparent = settings.transparentFaces;
     crystalMaterial.opacity = settings.transparentFaces
@@ -838,7 +831,6 @@ export function CrystalCanvas({
         ? THREE.DoubleSide
         : THREE.FrontSide;
     crystalMaterial.needsUpdate = true;
-
     edgesLines.visible = settings.showEdges;
     normalsLines.visible = settings.showFaceNormals;
   }, [
@@ -855,13 +847,11 @@ export function CrystalCanvas({
     if (ctx === null) {
       return;
     }
-
     disposeAxesGroupChildren(ctx.axesGroup);
     ctx.axesGroup.visible = settings.showAxes;
     if (!settings.showAxes) {
       return;
     }
-
     const axisSpecs = buildCrystallographicAxes(lattice, mesh.boundingRadius);
     for (const spec of axisSpecs) {
       appendAxisObjects(ctx.axesGroup, spec);
@@ -874,13 +864,15 @@ export function CrystalCanvas({
     if (ctx === null || ctx.cameraMode === settings.cameraMode) {
       return;
     }
-
     const { orthoCamera, perspCamera, controls } = ctx;
     const target = controls.target;
+    const tanHalfFov = Math.tan(
+      THREE.MathUtils.degToRad(perspCamera.fov / 2),
+    );
 
     if (settings.cameraMode === 'perspective') {
-      const effectiveHalfSize =
-        ctx.orthoHalfSize / Math.max(orthoCamera.zoom, CONTROLS_MIN_ZOOM);
+      const safeZoom = Math.max(orthoCamera.zoom, MIN_ORTHO_ZOOM);
+      const effectiveHalfSize = ctx.orthoHalfSize / safeZoom;
       const offset = orthoCamera.position.clone().sub(target);
       const offsetLen = offset.length();
       const viewDir =
@@ -888,7 +880,7 @@ export function CrystalCanvas({
           ? offset.divideScalar(offsetLen)
           : new THREE.Vector3(0, 0, 1);
       const syncedDistance = THREE.MathUtils.clamp(
-        effectiveHalfSize / ORTHO_HALF_SIZE_PER_UNIT_DISTANCE,
+        effectiveHalfSize / tanHalfFov,
         CONTROLS_MIN_DISTANCE,
         CONTROLS_MAX_DISTANCE,
       );
@@ -900,6 +892,7 @@ export function CrystalCanvas({
 
       perspCamera.position.copy(orthoCamera.position);
       perspCamera.up.copy(orthoCamera.up);
+      perspCamera.quaternion.copy(orthoCamera.quaternion);
       perspCamera.zoom = 1;
       perspCamera.aspect = ctx.aspect;
       perspCamera.lookAt(target);
@@ -912,10 +905,11 @@ export function CrystalCanvas({
         perspCamera.position.distanceTo(target),
         CONTROLS_MIN_DISTANCE,
       );
-      ctx.orthoHalfSize = distance * ORTHO_HALF_SIZE_PER_UNIT_DISTANCE;
+      ctx.orthoHalfSize = distance * tanHalfFov;
 
       orthoCamera.position.copy(perspCamera.position);
       orthoCamera.up.copy(perspCamera.up);
+      orthoCamera.quaternion.copy(perspCamera.quaternion);
       orthoCamera.zoom = 1;
       orthoCamera.lookAt(target);
       updateOrthographicFrustum(orthoCamera, ctx.orthoHalfSize, ctx.aspect);
@@ -924,8 +918,7 @@ export function CrystalCanvas({
       controls.object = orthoCamera;
     }
 
-    controls.saveState();
-    controls.reset();
+    controls.handleResize();
     controls.update();
   }, [settings.cameraMode]);
 
@@ -938,7 +931,6 @@ export function CrystalCanvas({
     if (lastAppliedNonceRef.current === cameraPreset.nonce) {
       return;
     }
-
     lastAppliedNonceRef.current = cameraPreset.nonce;
     const pose = computeCameraPresetPose(
       cameraPreset.view,
