@@ -5,6 +5,7 @@
 """
 
 from __future__ import annotations
+from geometry_cases import build_crystal_cases
 
 import json
 import math
@@ -808,36 +809,37 @@ def format_compact_json(value: Any, indent: int = 2, level: int = 0) -> str:
 
 
 def main() -> None:
-    """Генерирует и сохраняет `oracle/reference_cases.json` (schemaVersion = 2)."""
+    """Генерирует и сохраняет `oracle/reference_cases.json` (schemaVersion = 3)."""
     lattice_cases = [build_case(spec) for spec in RAW_LATTICE_CASES]
     symmetry_cases, fingerprint_map = build_symmetry_cases()
     space_group_table = build_space_group_table(fingerprint_map)
     mineral_regression_cases = build_mineral_regression_cases()
-
+    crystal_cases = build_crystal_cases()
     if len(symmetry_cases) != 42:
         raise RuntimeError(f"Ожидалось 42 конфигурации симметрии, получено {len(symmetry_cases)}")
     if len(space_group_table) != 230:
         raise RuntimeError(f"Ожидалось 230 пространственных групп, получено {len(space_group_table)}")
-
+    if len(crystal_cases) != 6:
+        raise RuntimeError(f"Ожидалось 6 эталонных кристаллов, получено {len(crystal_cases)}")
     payload = {
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "latticeCases": lattice_cases,
         "symmetryCases": symmetry_cases,
         "spaceGroupTable": space_group_table,
         "mineralRegressionCases": mineral_regression_cases,
+        "crystalCases": crystal_cases,
     }
-
     json_text = format_compact_json(payload, indent=2) + "\n"
     if json.loads(json_text) != payload:
         raise RuntimeError("Проверка целостности компактного JSON не пройдена.")
-
     out_path = Path(__file__).resolve().parent / "reference_cases.json"
     out_path.write_text(json_text, encoding="utf-8")
     print(
         f"Сгенерировано: latticeCases={len(lattice_cases)}, "
         f"symmetryCases={len(symmetry_cases)}, "
         f"spaceGroupTable={len(space_group_table)}, "
-        f"mineralRegressionCases={len(mineral_regression_cases)} -> {out_path}"
+        f"mineralRegressionCases={len(mineral_regression_cases)}, "
+        f"crystalCases={len(crystal_cases)} -> {out_path}"
     )
 
 
