@@ -5,10 +5,7 @@ import {
   Box,
   CheckCircle2,
   Compass,
-  Eye,
-  EyeOff,
   RotateCcw,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { buildCrystal, computePlane } from './core/index';
@@ -21,6 +18,8 @@ import type {
   SimpleFormInput,
   StereoHemisphere,
   StereoPole,
+  SymmetrySetting,
+  UnitCellParams,
 } from './core/index';
 import {
   CrystalCanvas,
@@ -36,19 +35,15 @@ import type {
   ViewerStereoSettings,
   ZoneOverlayItem,
 } from './viewer/index';
-import { MINERAL_PRESETS } from './ui/presets';
-import type { MineralPreset } from './ui/presets';
-
-/** Локализованные названия кристаллографических сингоний для бейджей и подсказок. */
-const SYSTEM_LABELS_RU: Readonly<Record<CrystalSystem, string>> = {
-  triclinic: 'триклинная',
-  monoclinic: 'моноклинная',
-  orthorhombic: 'ромбическая',
-  tetragonal: 'тетрагональная',
-  trigonal: 'тригональная',
-  hexagonal: 'гексагональная',
-  cubic: 'кубическая',
-};
+import {
+  CRYSTAL_SYSTEM_LABELS_RU,
+  CellSymmetryEditor,
+  FormsAndZonesPanel,
+  MINERAL_PRESETS,
+  MincrystImportModal,
+  enforceCellConstraints,
+} from './ui/index';
+import type { MineralPreset } from './ui/index';
 
 /** Кнопки стандартных кристаллографических ракурсов 3D-камеры. */
 const CAMERA_PRESET_BUTTONS: readonly {
@@ -93,6 +88,22 @@ function sanitizePoleIndex(
   return index;
 }
 
+/** Генерирует гарантированно уникальный идентификатор относительно множества `usedTrimmedIds`. */
+function allocateUniqueId(
+  baseId: string,
+  usedTrimmedIds: Set<string>,
+): string {
+  const cleanBase = baseId.trim();
+  let candidate = cleanBase;
+  let suffix = 2;
+  while (usedTrimmedIds.has(candidate)) {
+    candidate = `${cleanBase}-${suffix}`;
+    suffix += 1;
+  }
+  usedTrimmedIds.add(candidate);
+  return candidate;
+}
+
 /** Форматирует символ простой формы `{hkl}` или `{hkil}` с надстрочной чертой для отрицательных индексов. */
 function formatFormLabel(
   hkl: MillerIndices,
@@ -103,7 +114,7 @@ function formatFormLabel(
   return `{${poleLabel.slice(1, -1)}}`;
 }
 
-/** Форматирует подпись кристаллографического пояса `[uvw]`. */
+/** Форматирует подпись кристаллографического пояса `[uvw]` для панели стереограммы. */
 function formatZoneLabel(uvw: MillerIndices): string {
   const sep = uvw.some((v) => Math.abs(v) >= 10 || v < 0) ? ' ' : '';
   return `[${uvw.join(sep)}]`;
@@ -120,7 +131,7 @@ function formatSymmetryBadge(symmetry: ResolvedSymmetry): string {
     parts.push(symmetry.pointGroup.setting);
   }
   parts.push(
-    `${SYSTEM_LABELS_RU[symmetry.pointGroup.system]} (${symmetry.pointGroup.system})`,
+    `${CRYSTAL_SYSTEM_LABELS_RU[symmetry.pointGroup.system]} (${symmetry.pointGroup.system})`,
   );
   return parts.join(' · ');
 }
@@ -148,13 +159,24 @@ function getToggleChipClass(isActive: boolean): string {
     : 'inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 cursor-pointer';
 }
 
-/** Главный интерактивный двухпанельный стенд MendeleevCrystal (`3D ↔ SVG`). */
+/** Главный интерактивный двухпанельный стенд и конструктор кристаллов MendeleevCrystal (`3D ↔ SVG`). */
 export function App(): React.JSX.Element {
   const initialPreset = MINERAL_PRESETS[0];
 
   const [activePresetId, setActivePresetId] = useState<string>(
     initialPreset.id,
   );
+  const [cell, setCell] = useState<UnitCellParams>(initialPreset.cell);
+  const [symmetry, setSymmetry] = useState<string | number>(
+    initialPreset.symmetry,
+  );
+  const [setting, setSetting] = useState<SymmetrySetting | undefined>(
+    initialPreset.setting,
+  );
+  const [lockConstraints, setLockConstraints] = useState<boolean>(true);
+  const [isMincrystModalOpen, setIsMincrystModalOpen] =
+    useState<boolean>(false);
+
   const [forms, setForms] = useState<readonly SimpleFormInput[]>(
     initialPreset.forms,
   );
@@ -189,9 +211,9 @@ export function App(): React.JSX.Element {
   const buildResult = useMemo((): CrystalBuildResult => {
     try {
       const data = buildCrystal({
-        cell: activePreset.cell,
-        symmetry: activePreset.symmetry,
-        setting: activePreset.setting,
+        cell,
+        symmetry,
+        setting,
         forms,
       });
       return { ok: true, data };
@@ -202,7 +224,7 @@ export function App(): React.JSX.Element {
           : 'Неизвестная ошибка построения кристаллического многогранника.';
       return { ok: false, error: message };
     }
-  }, [activePreset, forms]);
+  }, [cell, symmetry, setting, forms]);
 
   const crystal: CrystalOutput | null = buildResult.ok
     ? buildResult.data
@@ -216,6 +238,17 @@ export function App(): React.JSX.Element {
     }),
     [hoveredPoleIndex, selectedPoleIndex, poleCount],
   );
+
+  const formMultiplicityMap = useMemo((): Readonly<Record<string, number>> => {
+    if (crystal === null) {
+      return {};
+    }
+    const counts: Record<string, number> = {};
+    for (const pole of crystal.projection.poles) {
+      counts[pole.formId] = (counts[pole.formId] ?? 0) + 1;
+    }
+    return counts;
+  }, [crystal]);
 
   const inspectedPoleIndex =
     safeHighlight.hoveredPoleIndex ?? safeHighlight.selectedPoleIndex;
@@ -269,19 +302,14 @@ export function App(): React.JSX.Element {
     stereoSettings.useBravaisMillerLabels,
   ]);
 
-  const degenerateFormIdSet = useMemo(
-    () =>
-      new Set<string>(
-        crystal !== null ? crystal.diagnostics.degenerateFormIds : [],
-      ),
-    [crystal],
-  );
-
   const handleSelectPreset = (nextPresetId: string): void => {
     const nextPreset =
       MINERAL_PRESETS.find((item) => item.id === nextPresetId) ??
       MINERAL_PRESETS[0];
     setActivePresetId(nextPreset.id);
+    setCell(nextPreset.cell);
+    setSymmetry(nextPreset.symmetry);
+    setSetting(nextPreset.setting);
     setForms(nextPreset.forms);
     setZones(nextPreset.defaultZones ?? []);
     setHoveredPoleIndex(null);
@@ -292,10 +320,57 @@ export function App(): React.JSX.Element {
     }));
   };
 
-  const handleResetForms = (): void => {
-    setForms(activePreset.forms);
+  const handleChangeCell = (nextCell: UnitCellParams): void => {
+    setCell(nextCell);
+  };
+
+  const handleChangeSymmetry = (
+    nextSymmetry: string | number,
+    nextSetting: SymmetrySetting | undefined,
+    nextCell: UnitCellParams,
+  ): void => {
+    setSymmetry(nextSymmetry);
+    setSetting(nextSetting);
+    setCell(nextCell);
     setHoveredPoleIndex(null);
     setSelectedPoleIndex(null);
+  };
+
+  const handleToggleLockConstraints = (locked: boolean): void => {
+    setLockConstraints(locked);
+    if (locked && crystal !== null) {
+      setCell((prevCell) =>
+        enforceCellConstraints(
+          prevCell,
+          crystal.symmetry.pointGroup.system,
+          crystal.symmetry.pointGroup.setting,
+        ),
+      );
+    }
+  };
+
+  const handleAddForm = (
+    hkl: MillerIndices,
+    distance: number,
+    color: string,
+  ): void => {
+    if (!Number.isFinite(distance) || distance <= 0) {
+      return;
+    }
+    const roundedDistance = Math.round(distance * 10000) / 10000;
+    setForms((prevForms) => {
+      const usedIds = new Set<string>(prevForms.map((f) => f.id.trim()));
+      const baseId = `form-${hkl[0]}_${hkl[1]}_${hkl[2]}`;
+      const uniqueId = allocateUniqueId(baseId, usedIds);
+      const nextForm: SimpleFormInput = {
+        id: uniqueId,
+        hkl,
+        distance: roundedDistance,
+        color,
+        visible: true,
+      };
+      return [...prevForms, nextForm];
+    });
   };
 
   const handleToggleFormVisibility = (formId: string): void => {
@@ -308,20 +383,39 @@ export function App(): React.JSX.Element {
     setSelectedPoleIndex(null);
   };
 
-  const handleFormDistanceChange = (
+  const handleChangeFormDistance = (
     formId: string,
-    rawValue: string,
+    distance: number,
   ): void => {
-    const parsed = Number(rawValue);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
+    if (!Number.isFinite(distance) || distance <= 0) {
       return;
     }
-    const rounded = Math.round(parsed * 100) / 100;
+    const rounded = Math.round(distance * 10000) / 10000;
     setForms((prev) =>
       prev.map((form) =>
         form.id === formId ? { ...form, distance: rounded } : form,
       ),
     );
+  };
+
+  const handleChangeFormColor = (formId: string, color: string): void => {
+    setForms((prev) =>
+      prev.map((form) =>
+        form.id === formId ? { ...form, color } : form,
+      ),
+    );
+  };
+
+  const handleRemoveForm = (formId: string): void => {
+    setForms((prev) => prev.filter((form) => form.id !== formId));
+    setHoveredPoleIndex(null);
+    setSelectedPoleIndex(null);
+  };
+
+  const handleResetForms = (): void => {
+    setForms(activePreset.forms);
+    setHoveredPoleIndex(null);
+    setSelectedPoleIndex(null);
   };
 
   const handleAutoCloseCrystal = (): void => {
@@ -339,27 +433,61 @@ export function App(): React.JSX.Element {
         .map((form) => form.distance);
       const targetDistance =
         visibleDistances.length > 0 ? Math.max(...visibleDistances) : 1.0;
-
       const usedIds = new Set<string>(prevForms.map((f) => f.id.trim()));
-      const closingForms: SimpleFormInput[] = suggested.map((hkl) => {
-        const baseId = `closing-${hkl[0]}_${hkl[1]}_${hkl[2]}`;
-        let uniqueId = baseId;
-        let suffix = 2;
-        while (usedIds.has(uniqueId)) {
-          uniqueId = `${baseId}-${suffix}`;
-          suffix += 1;
-        }
-        usedIds.add(uniqueId);
-        return {
-          id: uniqueId,
-          hkl,
-          distance: targetDistance,
-          color: '#10b981',
-          visible: true,
-        };
-      });
-
+      const closingForms: SimpleFormInput[] = suggested.map((hkl) => ({
+        id: allocateUniqueId(`closing-${hkl[0]}_${hkl[1]}_${hkl[2]}`, usedIds),
+        hkl,
+        distance: targetDistance,
+        color: '#10b981',
+        visible: true,
+      }));
       return [...prevForms, ...closingForms];
+    });
+  };
+
+  const handleApplyMincrystForms = (
+    importedForms: readonly SimpleFormInput[],
+    mode: 'replace' | 'append',
+  ): void => {
+    setForms((prevForms) => {
+      if (mode === 'replace') {
+        const usedIds = new Set<string>();
+        return importedForms.map((form) => {
+          const baseId =
+            form.id.trim().length > 0
+              ? form.id.trim()
+              : `import-${form.hkl[0]}_${form.hkl[1]}_${form.hkl[2]}`;
+          const uniqueId = allocateUniqueId(baseId, usedIds);
+          return uniqueId === form.id ? form : { ...form, id: uniqueId };
+        });
+      }
+      const usedIds = new Set<string>(prevForms.map((f) => f.id.trim()));
+      const appended = importedForms.map((form) => {
+        const baseId =
+          form.id.trim().length > 0
+            ? form.id.trim()
+            : `import-${form.hkl[0]}_${form.hkl[1]}_${form.hkl[2]}`;
+        const uniqueId = allocateUniqueId(baseId, usedIds);
+        return uniqueId === form.id ? form : { ...form, id: uniqueId };
+      });
+      return [...prevForms, ...appended];
+    });
+    setHoveredPoleIndex(null);
+    setSelectedPoleIndex(null);
+  };
+
+  const handleAddZone = (uvw: MillerIndices, color: string): void => {
+    setZones((prevZones) => {
+      const usedIds = new Set<string>(prevZones.map((z) => z.id.trim()));
+      const baseId = `zone-${uvw[0]}_${uvw[1]}_${uvw[2]}`;
+      const uniqueId = allocateUniqueId(baseId, usedIds);
+      const nextZone: ZoneOverlayItem = {
+        id: uniqueId,
+        uvw,
+        color,
+        visible: true,
+      };
+      return [...prevZones, nextZone];
     });
   };
 
@@ -369,6 +497,10 @@ export function App(): React.JSX.Element {
         zone.id === zoneId ? { ...zone, visible: !zone.visible } : zone,
       ),
     );
+  };
+
+  const handleRemoveZone = (zoneId: string): void => {
+    setZones((prev) => prev.filter((zone) => zone.id !== zoneId));
   };
 
   const crystalSystem: CrystalSystem =
@@ -397,7 +529,6 @@ export function App(): React.JSX.Element {
                   <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-2.5 py-1 font-mono text-xs font-medium text-slate-700">
                     {formatSymmetryBadge(crystal.symmetry)}
                   </span>
-
                   {crystal.diagnostics.isClosed ? (
                     <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800">
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
@@ -441,7 +572,7 @@ export function App(): React.JSX.Element {
             </nav>
           </div>
 
-          {/* Подстрока активного пресета: формула, параметры ячейки и описание */}
+          {/* Подстрока активного пресета и живых параметров элементарной ячейки */}
           <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-slate-100 pt-2 text-xs text-slate-600">
             <p className="truncate">
               <span className="font-semibold text-slate-800">
@@ -451,9 +582,8 @@ export function App(): React.JSX.Element {
               <span>{activePreset.description}</span>
             </p>
             <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-              a={activePreset.cell.a} b={activePreset.cell.b} c=
-              {activePreset.cell.c} Å · α={activePreset.cell.alpha}° β=
-              {activePreset.cell.beta}° γ={activePreset.cell.gamma}°
+              a={cell.a} b={cell.b} c={cell.c} Å · α={cell.alpha}° β=
+              {cell.beta}° γ={cell.gamma}°
             </span>
           </div>
         </div>
@@ -477,11 +607,13 @@ export function App(): React.JSX.Element {
             </div>
             <button
               type="button"
-              onClick={handleResetForms}
+              onClick={() => {
+                handleSelectPreset(activePreset.id);
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-800 hover:bg-red-100 cursor-pointer"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              Сбросить формы
+              Сбросить к пресету
             </button>
           </div>
         ) : (
@@ -562,7 +694,6 @@ export function App(): React.JSX.Element {
                     >
                       Оси a,b,c
                     </button>
-
                     <button
                       type="button"
                       aria-pressed={viewer3DSettings.showEdges}
@@ -576,7 +707,6 @@ export function App(): React.JSX.Element {
                     >
                       Рёбра
                     </button>
-
                     <button
                       type="button"
                       aria-pressed={viewer3DSettings.showFaceNormals}
@@ -592,7 +722,6 @@ export function App(): React.JSX.Element {
                     >
                       Нормали
                     </button>
-
                     <button
                       type="button"
                       aria-pressed={viewer3DSettings.transparentFaces}
@@ -726,7 +855,6 @@ export function App(): React.JSX.Element {
                     >
                       Сетка Вульфа
                     </button>
-
                     <button
                       type="button"
                       aria-pressed={stereoSettings.showSymmetryElements}
@@ -742,7 +870,6 @@ export function App(): React.JSX.Element {
                     >
                       Симметрия (m, Lₙ)
                     </button>
-
                     <button
                       type="button"
                       aria-pressed={stereoSettings.showPoleLabels}
@@ -758,7 +885,6 @@ export function App(): React.JSX.Element {
                     >
                       Подписи (hkl)
                     </button>
-
                     <button
                       type="button"
                       aria-pressed={stereoSettings.showAbsorbedPoles}
@@ -774,7 +900,6 @@ export function App(): React.JSX.Element {
                     >
                       Поглощённые
                     </button>
-
                     {supportsBravaisMiller && (
                       <button
                         type="button"
@@ -793,20 +918,20 @@ export function App(): React.JSX.Element {
                         4-индекс (hkil)
                       </button>
                     )}
-
-                    {zones.map((zone) => (
-                      <button
-                        key={zone.id}
-                        type="button"
-                        aria-pressed={zone.visible}
-                        onClick={() => {
-                          handleToggleZone(zone.id);
-                        }}
-                        className={getToggleChipClass(zone.visible)}
-                      >
-                        Пояс {formatZoneLabel(zone.uvw)}
-                      </button>
-                    ))}
+                    {zones.length > 0 &&
+                      zones.map((zone) => (
+                        <button
+                          key={zone.id}
+                          type="button"
+                          aria-pressed={zone.visible}
+                          onClick={() => {
+                            handleToggleZone(zone.id);
+                          }}
+                          className={getToggleChipClass(zone.visible)}
+                        >
+                          Пояс {formatZoneLabel(zone.uvw)}
+                        </button>
+                      ))}
                   </div>
 
                   {/* Квадратный контейнер SVG-стереограммы */}
@@ -857,307 +982,202 @@ export function App(): React.JSX.Element {
                 </div>
               </section>
 
-              {/* 3. Нижняя панель управления простыми формами и инспектора грани */}
-              <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                {/* Панель простых форм и блок диагностики */}
-                <div className="lg:col-span-7 flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
-                  <div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                      <div>
+              {/* 3. Нижняя рабочая зона: Симметрия + Инспектор (слева) и Формы + Пояса (справа) */}
+              <section className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+                {/* Левая колонка: CellSymmetryEditor + Инспектор грани / полюса */}
+                <div className="xl:col-span-5 flex flex-col gap-4">
+                  <CellSymmetryEditor
+                    cell={cell}
+                    symmetry={symmetry}
+                    setting={setting}
+                    resolvedSymmetry={crystal.symmetry}
+                    cellWarnings={crystal.diagnostics.cellWarnings}
+                    lockConstraints={lockConstraints}
+                    onChangeCell={handleChangeCell}
+                    onChangeSymmetry={handleChangeSymmetry}
+                    onToggleLockConstraints={handleToggleLockConstraints}
+                  />
+
+                  {/* Компактная карточка «Инспектор грани / полюса» */}
+                  <div className="flex flex-col rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
+                    <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                      <div className="flex items-center gap-2">
                         <h3 className="text-sm font-semibold text-slate-900">
-                          Простые формы кристалла
+                          Инспектор грани / полюса
                         </h3>
-                        <p className="text-xs text-slate-500">
-                          Регулируйте центральные расстояния D (скорости роста
-                          граней по Вульфу) в реальном времени
-                        </p>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={handleResetForms}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        Сбросить формы
-                      </button>
-                    </div>
-
-                    {/* Список форм */}
-                    <div className="mt-3 divide-y divide-slate-100">
-                      {forms.map((form) => {
-                        const isDegenerate =
-                          form.visible && degenerateFormIdSet.has(form.id);
-                        const formSymbol = formatFormLabel(
-                          form.hkl,
-                          crystalSystem,
-                          stereoSettings.useBravaisMillerLabels,
-                        );
-                        return (
-                          <div
-                            key={form.id}
-                            className={`flex flex-wrap items-center gap-3 py-2.5 ${
-                              form.visible ? '' : 'opacity-55'
-                            }`}
-                          >
-                            {/* Видимость + цветной маркер + символ {hkl} */}
-                            <div className="flex min-w-[150px] items-center gap-2.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  handleToggleFormVisibility(form.id);
-                                }}
-                                aria-label={
-                                  form.visible
-                                    ? `Скрыть форму ${formSymbol}`
-                                    : `Показать форму ${formSymbol}`
-                                }
-                                title={
-                                  form.visible
-                                    ? 'Скрыть простую форму'
-                                    : 'Включить простую форму'
-                                }
-                                className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
-                              >
-                                {form.visible ? (
-                                  <Eye className="h-3.5 w-3.5 text-blue-600" />
-                                ) : (
-                                  <EyeOff className="h-3.5 w-3.5 text-slate-400" />
-                                )}
-                              </button>
-
-                              <span
-                                className="h-3.5 w-3.5 shrink-0 rounded-full ring-1 ring-slate-900/15"
-                                style={{ backgroundColor: form.color }}
-                              />
-
-                              <span
-                                className="font-mono text-sm font-semibold text-slate-900"
-                                title={`Исходные индексы: {${form.hkl.join(', ')}}`}
-                              >
-                                {formSymbol}
-                              </span>
-
-                              {isDegenerate && (
-                                <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
-                                  Поглощена
-                                </span>
-                              )}
-                            </div>
-
-                            {/* Ползунок центрального расстояния D */}
-                            <div className="flex flex-1 items-center gap-3 min-w-[200px]">
-                              <span className="font-mono text-xs text-slate-500">
-                                D
-                              </span>
-                              <input
-                                type="range"
-                                min="0.3"
-                                max="3.0"
-                                step="0.05"
-                                disabled={!form.visible}
-                                value={form.distance}
-                                onChange={(
-                                  e: React.ChangeEvent<HTMLInputElement>,
-                                ) => {
-                                  handleFormDistanceChange(
-                                    form.id,
-                                    e.target.value,
-                                  );
-                                }}
-                                className="h-1.5 flex-1 accent-blue-600 cursor-pointer disabled:cursor-not-allowed"
-                              />
-                              <span className="w-12 text-right font-mono text-xs font-semibold text-slate-800 tabular-nums">
-                                {form.distance.toFixed(2)}
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Блок диагностики и автозамыкания */}
-                  {crystal.diagnostics.warnings.length > 0 ? (
-                    <div className="mt-3 rounded-lg border border-amber-300/90 bg-amber-50/90 p-3">
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="flex items-start gap-2 text-xs text-amber-950 flex-1 min-w-[220px]">
-                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                          <ul className="space-y-1">
-                            {crystal.diagnostics.warnings.map((warning) => (
-                              <li key={warning}>{warning}</li>
-                            ))}
-                          </ul>
-                        </div>
-
-                        {!crystal.diagnostics.isClosed &&
-                          crystal.diagnostics.suggestedClosingForms.length >
-                            0 && (
-                            <button
-                              type="button"
-                              onClick={handleAutoCloseCrystal}
-                              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-emerald-700 cursor-pointer"
-                            >
-                              <Sparkles className="h-3.5 w-3.5" />
-                              Закрыть в 1 клик
-                            </button>
-                          )}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="mt-3 flex items-center gap-2 rounded-lg border border-emerald-200/80 bg-emerald-50/60 px-3 py-2 text-xs text-emerald-900">
-                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                      <span>
-                        Многогранник замкнут, все активные простые формы выходят
-                        на поверхность кристалла.
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                {/* Инспектор грани / полюса */}
-                <div className="lg:col-span-5 flex flex-col rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
-                  <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-sm font-semibold text-slate-900">
-                        Инспектор грани / полюса
-                      </h3>
-                      {safeHighlight.hoveredPoleIndex !== null ? (
-                        <span className="rounded bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
-                          Наведение
-                        </span>
-                      ) : (
-                        safeHighlight.selectedPoleIndex !== null && (
-                          <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
-                            Закреплено
+                        {safeHighlight.hoveredPoleIndex !== null ? (
+                          <span className="rounded bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
+                            Наведение
                           </span>
-                        )
+                        ) : (
+                          safeHighlight.selectedPoleIndex !== null && (
+                            <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                              Закреплено
+                            </span>
+                          )
+                        )}
+                      </div>
+                      {safeHighlight.selectedPoleIndex !== null && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedPoleIndex(null);
+                          }}
+                          title="Снять закрепление выбранной грани"
+                          aria-label="Снять закрепление выбранной грани"
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          Сбросить
+                        </button>
                       )}
                     </div>
 
-                    {safeHighlight.selectedPoleIndex !== null && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedPoleIndex(null);
-                        }}
-                        title="Снять закрепление выбранной грани"
-                        aria-label="Снять закрепление выбранной грани"
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                        Сбросить
-                      </button>
+                    {inspectedDetails !== null ? (
+                      <div className="mt-3 flex flex-col gap-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
+                          <div className="flex items-center gap-2.5">
+                            <span
+                              className="h-4 w-4 shrink-0 rounded-full ring-1 ring-slate-900/15"
+                              style={{
+                                backgroundColor: inspectedDetails.pole.color,
+                              }}
+                            />
+                            <span className="font-mono text-base font-bold text-slate-900">
+                              {inspectedDetails.poleLabel}
+                            </span>
+                            <span className="font-mono text-xs text-slate-500">
+                              форма {inspectedDetails.formLabel}
+                            </span>
+                          </div>
+                          <span
+                            className={
+                              inspectedDetails.pole.isPresentOnMesh
+                                ? 'rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800'
+                                : 'rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800'
+                            }
+                          >
+                            {inspectedDetails.statusText}
+                          </span>
+                        </div>
+
+                        <dl className="grid grid-cols-2 gap-2.5 text-xs">
+                          <div className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
+                            <dt className="text-slate-500">ID простой формы</dt>
+                            <dd className="mt-0.5 font-mono font-semibold text-slate-900 truncate">
+                              {inspectedDetails.pole.formId}
+                            </dd>
+                          </div>
+                          <div className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
+                            <dt className="text-slate-500">Кратность формы</dt>
+                            <dd className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums">
+                              {inspectedDetails.multiplicity}
+                              {inspectedDetails.visibleFacesInForm <
+                                inspectedDetails.multiplicity && (
+                                <span className="ml-1 font-sans text-[11px] font-normal text-slate-500">
+                                  (на меше: {inspectedDetails.visibleFacesInForm}
+                                  )
+                                </span>
+                              )}
+                            </dd>
+                          </div>
+                          <div className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
+                            <dt className="text-slate-500">Полярный угол ρ</dt>
+                            <dd className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums">
+                              {inspectedDetails.pole.rho.toFixed(2)}°
+                            </dd>
+                          </div>
+                          <div className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
+                            <dt className="text-slate-500">Азимут φ</dt>
+                            <dd className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums">
+                              {inspectedDetails.pole.phi.toFixed(2)}°
+                            </dd>
+                          </div>
+                          <div className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
+                            <dt className="text-slate-500">
+                              Межплоскостное d_hkl
+                            </dt>
+                            <dd className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums">
+                              {inspectedDetails.planeGeom.dSpacing.toFixed(4)} Å
+                            </dd>
+                          </div>
+                          <div className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
+                            <dt className="text-slate-500">Площадь грани</dt>
+                            <dd className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums">
+                              {inspectedDetails.pole.isPresentOnMesh
+                                ? inspectedDetails.pole.faceArea.toFixed(4)
+                                : '—'}
+                            </dd>
+                          </div>
+                          <div className="col-span-2 rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
+                            <dt className="text-slate-500">
+                              Полусфера проекции
+                            </dt>
+                            <dd className="mt-0.5 font-medium text-slate-900">
+                              {formatHemisphereLabel(
+                                inspectedDetails.pole.hemisphere,
+                                inspectedDetails.pole.pairedPoleIndex !== null,
+                              )}
+                            </dd>
+                          </div>
+                        </dl>
+                      </div>
+                    ) : (
+                      <div className="mt-3 flex items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 p-6 text-center">
+                        <p className="max-w-xs text-xs leading-relaxed text-slate-500">
+                          Наведите или кликните на грань в 3D или полюс на
+                          стереограмме
+                        </p>
+                      </div>
                     )}
                   </div>
+                </div>
 
-                  {inspectedDetails !== null ? (
-                    <div className="mt-3 flex flex-1 flex-col justify-between gap-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
-                        <div className="flex items-center gap-2.5">
-                          <span
-                            className="h-4 w-4 shrink-0 rounded-full ring-1 ring-slate-900/15"
-                            style={{
-                              backgroundColor: inspectedDetails.pole.color,
-                            }}
-                          />
-                          <span className="font-mono text-base font-bold text-slate-900">
-                            {inspectedDetails.poleLabel}
-                          </span>
-                          <span className="font-mono text-xs text-slate-500">
-                            форма {inspectedDetails.formLabel}
-                          </span>
-                        </div>
-
-                        <span
-                          className={
-                            inspectedDetails.pole.isPresentOnMesh
-                              ? 'rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800'
-                              : 'rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800'
-                          }
-                        >
-                          {inspectedDetails.statusText}
-                        </span>
-                      </div>
-
-                      <dl className="grid grid-cols-2 gap-2.5 text-xs">
-                        <div className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
-                          <dt className="text-slate-500">ID простой формы</dt>
-                          <dd className="mt-0.5 font-mono font-semibold text-slate-900 truncate">
-                            {inspectedDetails.pole.formId}
-                          </dd>
-                        </div>
-
-                        <div className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
-                          <dt className="text-slate-500">Кратность формы</dt>
-                          <dd className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums">
-                            {inspectedDetails.multiplicity}
-                            {inspectedDetails.visibleFacesInForm <
-                              inspectedDetails.multiplicity && (
-                              <span className="ml-1 font-sans text-[11px] font-normal text-slate-500">
-                                (на меше: {inspectedDetails.visibleFacesInForm})
-                              </span>
-                            )}
-                          </dd>
-                        </div>
-
-                        <div className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
-                          <dt className="text-slate-500">Полярный угол ρ</dt>
-                          <dd className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums">
-                            {inspectedDetails.pole.rho.toFixed(2)}°
-                          </dd>
-                        </div>
-
-                        <div className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
-                          <dt className="text-slate-500">Азимут φ</dt>
-                          <dd className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums">
-                            {inspectedDetails.pole.phi.toFixed(2)}°
-                          </dd>
-                        </div>
-
-                        <div className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
-                          <dt className="text-slate-500">
-                            Межплоскостное d_hkl
-                          </dt>
-                          <dd className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums">
-                            {inspectedDetails.planeGeom.dSpacing.toFixed(4)} Å
-                          </dd>
-                        </div>
-
-                        <div className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
-                          <dt className="text-slate-500">Площадь грани</dt>
-                          <dd className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums">
-                            {inspectedDetails.pole.isPresentOnMesh
-                              ? inspectedDetails.pole.faceArea.toFixed(4)
-                              : '—'}
-                          </dd>
-                        </div>
-
-                        <div className="col-span-2 rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
-                          <dt className="text-slate-500">Полусфера проекции</dt>
-                          <dd className="mt-0.5 font-medium text-slate-900">
-                            {formatHemisphereLabel(
-                              inspectedDetails.pole.hemisphere,
-                              inspectedDetails.pole.pairedPoleIndex !== null,
-                            )}
-                          </dd>
-                        </div>
-                      </dl>
-                    </div>
-                  ) : (
-                    <div className="mt-3 flex flex-1 items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 p-6 text-center">
-                      <p className="max-w-xs text-xs leading-relaxed text-slate-500">
-                        Наведите или кликните на грань в 3D или полюс на
-                        стереограмме
-                      </p>
-                    </div>
-                  )}
+                {/* Правая колонка: FormsAndZonesPanel */}
+                <div className="xl:col-span-7">
+                  <FormsAndZonesPanel
+                    forms={forms}
+                    zones={zones}
+                    crystalSystem={crystalSystem}
+                    useBravaisMillerLabels={
+                      stereoSettings.useBravaisMillerLabels
+                    }
+                    diagnostics={crystal.diagnostics}
+                    formMultiplicityMap={formMultiplicityMap}
+                    onAddForm={handleAddForm}
+                    onToggleFormVisibility={handleToggleFormVisibility}
+                    onChangeFormDistance={handleChangeFormDistance}
+                    onChangeFormColor={handleChangeFormColor}
+                    onRemoveForm={handleRemoveForm}
+                    onResetForms={handleResetForms}
+                    onOpenMincrystImport={() => {
+                      setIsMincrystModalOpen(true);
+                    }}
+                    onAutoCloseCrystal={handleAutoCloseCrystal}
+                    onAddZone={handleAddZone}
+                    onToggleZone={handleToggleZone}
+                    onRemoveZone={handleRemoveZone}
+                  />
                 </div>
               </section>
             </>
           )
         )}
       </main>
+
+      {/* Модальное окно импорта таблиц JCPDS / MINCRYST */}
+      {crystal !== null && (
+        <MincrystImportModal
+          isOpen={isMincrystModalOpen}
+          lattice={crystal.lattice}
+          pointGroup={crystal.symmetry.pointGroup}
+          useBravaisMillerLabels={stereoSettings.useBravaisMillerLabels}
+          onClose={() => {
+            setIsMincrystModalOpen(false);
+          }}
+          onApplyForms={handleApplyMincrystForms}
+        />
+      )}
     </div>
   );
 }
