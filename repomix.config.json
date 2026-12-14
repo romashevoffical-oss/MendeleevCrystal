@@ -1,0 +1,41 @@
+{
+  "input": {
+    "maxFileSize": 102400
+  },
+  "output": {
+    "filePath": "task_context.md",
+    "style": "markdown",
+    "showLineNumbers": false,
+    "removeComments": false,
+    "removeEmptyLines": false
+  },
+  "include": [
+    "docs/**/*",
+    "src/**/*",
+    "oracle/generate_refs.py",
+    "index.html",
+    "package.json",
+    "tsconfig.app.json",
+    "typedoc.json",
+    "vite.config.ts",
+    ".oxlintrc.json"
+  ],
+  "ignore": {
+    "useGitignore": true,
+    "useDefaultPatterns": true,
+    "customPatterns": [
+      "dist/**",
+      "node_modules/**",
+      "package-lock.json",
+      "oracle/.venv/**",
+      "oracle/reference_cases.json",
+      "__pycache__/**",
+      "docs/assets/**",
+      "src/assets/**",
+      "public/**",
+      "**/*.svg",
+      "**/*.png",
+      "task_context*.md"
+    ]
+  }
+}

@@ -10,7 +10,11 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "docs": "typedoc",
-    "pack": "npx repomix --style markdown --split-output 100kb -o task_context.md"
+    "pack": "node scripts/pack.mjs full",
+    "pack:app": "node scripts/pack.mjs app",
+    "pack:core": "node scripts/pack.mjs core",
+    "pack:viewer": "node scripts/pack.mjs viewer",
+    "pack:ui": "node scripts/pack.mjs ui"
   },
   "dependencies": {
     "@types/three": "^0.187.0",
@@ -26,6 +30,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "oxlint": "^1.94.0",
+    "repomix": "^1.19.0",
     "tailwindcss": "^4.3.5",
     "typedoc": "^0.28.20",
     "typescript": "~6.0.0",
