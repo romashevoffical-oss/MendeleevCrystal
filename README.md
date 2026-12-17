@@ -1,32 +1,79 @@
-# React + TypeScript + Vite
+# MendeleevCrystal
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Браузерный 3D-конструктор габитуса кристаллов и гномостереографических проекций для студентов и преподавателей РХТУ им. Д. И. Менделеева.
 
-Currently, two official plugins are available:
+* **Онлайн-приложение (GitHub Pages):** https://romashevoffical-oss.github.io/MendeleevCrystal/
+* **Справочник API ядра (TypeDoc):** https://romashevoffical-oss.github.io/MendeleevCrystal/docs/
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+**MendeleevCrystal** — математически точная кроссплатформенная замена устаревшей учебной программы `3dCrystal` (`D3dCry1`) без её дефектов в генераторах симметрии. В частности, устранена классическая ошибка класса `3m` (наглядный пример — Турмалин): ядро строго различает установки **`3m1`** и **`31m`** по ориентации плоскостей зеркального отражения относительно осей решётки.
 
-## React Compiler
+---
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Ключевые возможности v1.0
 
-## Expanding the Oxlint configuration
+### Точная кристаллография (`src/core/`)
+* **Все 7 сингоний** без геометрических упрощений на моноклинных и триклинных ячейках: нормали граней и межплоскостные расстояния рассчитываются строго через метрический тензор и матрицу обратной решётки $M^* = (M^{-1})^T$.
+* **Все 32 точечные группы (42 кристаллографические установки)** и **все 230 пространственных групп ITA** с автоматической фиксацией ограничений элементарной ячейки ($a, b, c, \alpha, \beta, \gamma$).
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
+### 3D-конструктор кристалла (`Three.js`)
+* **Конструкция Вульфа** на базе двухпроходного алгоритма пересечения полупространств (*Half-space Clipping*) с детерминированной обработкой симметричных вершин.
+* **Трекбол-камера (`TrackballControls`, система `Z-up`):** отсутствие *gimbal lock* на полюсах $\pm Z$; ракурс `+Z` по ориентации осей точно совпадает со стереопроекцией.
+* Переключение ортографической и перспективной проекций, отображение кристаллографических осей `a, b, c`.
+* Ползунки центральных расстояний $D$ в реальном времени, диагностика открытых и полностью поглощённых простых форм, кнопка **«Закрыть в 1 клик»** для автоматического достраивания замкнутого многогранника.
 
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+### Гномостереографическая проекция (`SVG`)
+* Стандартная кристаллографическая установка: `+Z` в центре круга проекций, `+Y` вправо, `+X` вниз.
+* Интерактивные символы полусфер: верхняя (`•`), нижняя (`○`) и совпадающие проекции (`⊙`) с переключением фокуса между верхней и нижней гранью по клику.
+* Экваториальная сетка Вульфа, следы плоскостей симметрии `m`, выходы осей $L_n / \bar{L}_n$, дуги кристаллографических поясов `[uvw]`.
+* 4-индексные подписи Миллера — Бравэ `(hkil)` для тригональной и гексагональной сингоний.
+* Двусторонняя интерактивная подсветка граней `3D ↔ 2D`.
+
+### Учебные ускорители и экспорт (`src/ui/`)
+* **6 встроенных пресетов минералов:** Галит, Турмалин, Корунд, Гипс, Альбит и демонстрационная открытая призма Берилла.
+* **Парсер таблиц JCPDS / MINCRYST** из буфера обмена: автоматическое сокращение кратных рефлексов `(nh nk nl) → (hkl)` и расчёт стартовых расстояний $D$ по закону Браве — Фриделя — Доннея — Харкера (БФДХ).
+* **Автономный клиентский экспорт:** PNG для 3D-сцены, векторный SVG и 2× PNG для стереопроекции, а также сводный PNG-лист лабораторного отчёта (3D + 2D + параметры ячейки + цветовая легенда форм).
+
+---
+
+## Верификация и архитектура
+
+Проект построен по строгой трёхслойной однонаправленной архитектуре:
+
+```text
+src/ui/  ──▶  src/viewer/  ──▶  src/core/
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+* **`src/core/`** содержит **0 зависимостей** от браузера, DOM, React и Three.js — все вычисления чистые и детерминированные, что готовит ядро к прямому переносу на Rust + WebAssembly в `v2.0`.
+* **Независимая математическая верификация:** эталонные тест-кейсы генерируются Python-оракулом (`oracle/generate_refs.py`, `schemaVersion = 3`) на базе `pymatgen` и `scipy.spatial` (`HalfspaceIntersection` / `ConvexHull`).
+* **Автотесты:** **173 теста Vitest** (13 тестовых наборов) с численным допуском `1e-5` для координат, нормалей, объёмов, площадей и углов.
+
+### Инженерная документация
+* [Архитектура системы](docs/ARCHITECTURE.md)
+* [Математическая спецификация](docs/MATH_SPEC.md)
+* [Журнал архитектурных решений (ADR)](docs/DECISIONS.md)
+* [План проекта](docs/PROJECT_PLAN.md)
+* [История изменений](CHANGELOG.md)
+
+---
+
+## Локальный запуск и скрипты
+
+Требования: **Node.js 20+** (для сборки и тестов) и **Python 3.10+** с `pymatgen` / `scipy` (только при перегенерации эталонов оракула).
+
+| Команда | Назначение |
+| --- | --- |
+| `npm install` | Установка зависимостей проекта |
+| `npm run dev` | Запуск локального dev-сервера Vite с HMR |
+| `npm test` | Прогон всех 173 автотестов Vitest (13 наборов) |
+| `npm run build` | Проверка типов TypeScript и сборка production-бандла в `dist/` |
+| `npm run docs` | Генерация HTML-документации API ядра TypeDoc |
+| `npx oxlint` | Статический анализ кода (линтер) |
+| `python oracle/generate_refs.py` | Перегенерация эталонных данных оракула (`oracle/reference_cases.json`) |
+
+---
+
+## Планы развития (v2.0)
+
+* Перенос вычислительного ядра `src/core/` на **Rust + WebAssembly** с сохранением TS-контрактов и публикацией сравнительного бенчмарка `TypeScript vs Rust/WASM`.
+* Автономная десктопная сборка на **Tauri** для работы в компьютерных классах без доступа в сеть.
+* Прямой импорт кристаллических структур из файлов **`.cif`**.
