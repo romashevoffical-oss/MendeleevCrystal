@@ -43,7 +43,6 @@ export interface MincrystImportModalProps {
 
 /** Число главных простых форм, автоматически отмечаемых чекбоксами по умолчанию. */
 const DEFAULT_CHECKED_FORMS_COUNT = 6;
-
 /** Стабильная пустая карта переопределений чекбоксов при смене симметрии. */
 const EMPTY_SELECTION_OVERRIDES: Readonly<Record<string, boolean>> = {};
 
@@ -53,25 +52,31 @@ const LAYOUT_OPTIONS: readonly {
   readonly label: string;
 }[] = [
   { value: 'auto', label: 'Автоопределение' },
+  { value: 'mincryst-multiline', label: 'MINCRYST (3 строки на рефлекс)' },
   { value: 'hkl-d-i', label: 'h k l · d · I (MINCRYST)' },
   { value: 'd-i-hkl', label: 'd · I · h k l (JCPDS)' },
   { value: '2theta-d-i-hkl', label: '2θ · d · I · h k l' },
   { value: 'hkl-only', label: 'Только индексы (h k l)' },
 ];
 
-/** Подписи режимов расчёта стартовых расстояний `D` по БФДХ / Бравэ. */
+/** Подписи режимов расчёта стартовых расстояний `D`. */
 const DISTANCE_MODE_OPTIONS: readonly {
   readonly value: BfdhDistanceMode;
   readonly label: string;
 }[] = [
-  { value: 'bfdh-reflection', label: 'БФДХ по рефлексам (реком.)' },
-  { value: 'bravais-primitive', label: 'Браве по примитивным {hkl}' },
+  { value: 'table-d-direct', label: 'Перенос d из таблицы (по умолчанию)' },
+  { value: 'bfdh-reflection', label: 'Авторасчёт БФДХ (d_max / d_hkl)' },
+  {
+    value: 'bravais-primitive',
+    label: 'Авторасчёт Бравэ (по примитивным {hkl})',
+  },
 ];
 
 /** Человекочитаемые названия распознанного формата таблицы. */
 const DETECTED_LAYOUT_LABELS: Readonly<
   Record<Exclude<TableColumnLayout, 'auto'>, string>
 > = {
+  'mincryst-multiline': 'MINCRYST (многострочный буфер)',
   'hkl-d-i': 'h k l · d · I (MINCRYST)',
   'd-i-hkl': 'd · I · h k l (JCPDS)',
   '2theta-d-i-hkl': '2θ · d · I · h k l',
@@ -90,15 +95,18 @@ const SAMPLE_TABLES_BY_SYSTEM: Readonly<Record<CrystalSystem, string>> = {
     '4  0  0   1.410   6',
   ].join('\n'),
   trigonal: [
-    'h  k  l   d(A)    I',
-    '0  1  2   3.479   75',
-    '1  0  4   2.551   90',
-    '1  1  0   2.379   40',
-    '0  0  6   2.165   5',
-    '1  1  3   2.085   100',
-    '2  0  4   1.740   45',
-    '1  1  6   1.601   80',
-    '2  1  4   1.404   30',
+    '1\t5\t0\t-1\t',
+    '2.58124',
+    '100.00',
+    '2\t2\t1\t-2\t',
+    '2.97491',
+    '84.00',
+    '3\t2\t2\t0\t',
+    '3.98775',
+    '70.70',
+    '4\t2\t1\t1\t',
+    '4.23485',
+    '63.10',
   ].join('\n'),
   hexagonal: [
     'h  k  l   d(A)    I',
@@ -167,6 +175,19 @@ function formatSimpleFormLabel(
   return `{${poleText.slice(1, -1)}}`;
 }
 
+/** Форматирует табличное `d` / прямое `D` до 5 знаков после запятой без лишних хвостовых нулей. */
+function formatCleanD(value: number): string {
+  if (!Number.isFinite(value)) {
+    return '—';
+  }
+  const normalized = Math.abs(value) < 1e-12 ? 0 : value;
+  const fixed = normalized.toFixed(5);
+  const trimmed = fixed
+    .replace(/\.0+$/, '')
+    .replace(/(\.\d*?[1-9])0+$/, '$1');
+  return trimmed === '-0' || trimmed === '' ? '0' : trimmed;
+}
+
 /** Форматирует табличную интенсивность без лишних нулей после запятой. */
 function formatIntensity(intensity: number | null): string {
   if (intensity === null) {
@@ -179,7 +200,7 @@ function formatIntensity(intensity: number | null): string {
 
 /**
  * Модальное окно вставки, разбора и живого предпросмотра дифракционных таблиц
- * JCPDS / MINCRYST с автоматическим расчётом стартовых центральных расстояний `D` по БФДХ.
+ * JCPDS / MINCRYST с прямым переносом `d` из таблицы по умолчанию и дополнительными режимами БФДХ.
  */
 export function MincrystImportModal({
   isOpen,
@@ -190,11 +211,10 @@ export function MincrystImportModal({
   onApplyForms,
 }: MincrystImportModalProps): React.JSX.Element | null {
   const selectionScopeKey = `${pointGroup.symbol}:${pointGroup.setting}`;
-
   const [rawText, setRawText] = useState<string>('');
   const [layout, setLayout] = useState<TableColumnLayout>('auto');
   const [distanceMode, setDistanceMode] =
-    useState<BfdhDistanceMode>('bfdh-reflection');
+    useState<BfdhDistanceMode>('table-d-direct');
   const [selectionState, setSelectionState] = useState<{
     readonly scopeKey: string;
     readonly overrides: Readonly<Record<string, boolean>>;
@@ -378,11 +398,13 @@ export function MincrystImportModal({
               Импорт таблицы рефлексов JCPDS / MINCRYST
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Автоматическое сокращение кратных рефлексов, группировка по классу{' '}
+              Сокращение кратных рефлексов и группировка по классу{' '}
               <span className="font-mono font-semibold text-slate-700">
                 {pointGroup.symbol}
-              </span>{' '}
-              и оценка стартовых расстояний D по БФДХ
+              </span>
+              : по умолчанию центральные расстояния D переносятся напрямую из
+              колонки d таблицы MINCRYST (авторасчёт по БФДХ доступен как
+              дополнительный режим)
             </p>
           </div>
           <button
@@ -488,7 +510,7 @@ export function MincrystImportModal({
               handleTextChange(e.target.value);
             }}
             placeholder={
-              'Вставьте таблицу рефлексов из MINCRYST, JCPDS, Excel или PDF (пробелы, табуляция, «;», десятичная точка или запятая)…\nНапример:\nh  k  l   d(A)    I\n1  0  4   2.551   90\n1  1  0   2.379   40'
+              'Вставьте таблицу рефлексов из MINCRYST, JCPDS, Excel или PDF (многострочный буфер, пробелы, табуляция, «;», десятичная точка или запятая)…\nНапример (MINCRYST):\n1\t5\t0\t-1\n2.58124\n100.00'
             }
             aria-label="Текст таблицы рефлексов JCPDS или MINCRYST"
             className="w-full resize-y rounded-xl border border-slate-200 bg-slate-50/70 p-3 font-mono text-xs leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"
@@ -532,7 +554,11 @@ export function MincrystImportModal({
                       }}
                       className="rounded border border-slate-200 bg-white px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
                     >
-                      Первые {Math.min(DEFAULT_CHECKED_FORMS_COUNT, parseResult.forms.length)}
+                      Первые{' '}
+                      {Math.min(
+                        DEFAULT_CHECKED_FORMS_COUNT,
+                        parseResult.forms.length,
+                      )}
                     </button>
                     <button
                       type="button"
@@ -556,7 +582,7 @@ export function MincrystImportModal({
                 )}
               </div>
 
-              {/* Предупреждения парсера (сокращение кратных, слияние эквивалентных, пропуски) */}
+              {/* Предупреждения парсера (отсутствие d, сокращение кратных, слияние эквивалентных, пропуски) */}
               {parseResult.warnings.length > 0 && (
                 <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-950">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
@@ -572,7 +598,8 @@ export function MincrystImportModal({
               {parseResult.skippedLines.length > 0 && (
                 <details className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-700">
                   <summary className="cursor-pointer font-medium text-slate-800 select-none">
-                    Показать пропущенные строки ({parseResult.skippedLines.length})
+                    Показать пропущенные строки (
+                    {parseResult.skippedLines.length})
                   </summary>
                   <ul className="mt-2 max-h-32 space-y-1 overflow-y-auto border-t border-slate-200 pt-2 font-mono text-[11px]">
                     {parseResult.skippedLines.map((item) => (
@@ -605,9 +632,14 @@ export function MincrystImportModal({
                         <th className="px-3 py-2">Простая форма</th>
                         <th className="px-3 py-2">Исх. рефлекс</th>
                         <th className="px-3 py-2 text-right">Кратн.</th>
-                        <th className="px-3 py-2 text-right">d_eff (Å)</th>
+                        <th className="px-3 py-2 text-right">d табл. (Å)</th>
+                        <th className="px-3 py-2 text-right">d расч. (Å)</th>
                         <th className="px-3 py-2 text-right">I_max</th>
-                        <th className="px-3 py-2 text-right">Старт D (БФДХ)</th>
+                        <th className="px-3 py-2 text-right">
+                          {distanceMode === 'table-d-direct'
+                            ? 'Итоговое D'
+                            : 'Старт D (БФДХ)'}
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 bg-white">
@@ -675,13 +707,20 @@ export function MincrystImportModal({
                               {cand.multiplicity}
                             </td>
                             <td className="px-3 py-2 text-right font-mono text-slate-800 tabular-nums">
-                              {cand.dEffective.toFixed(4)}
+                              {cand.dObserved !== null
+                                ? formatCleanD(cand.dObserved)
+                                : '—'}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono text-slate-600 tabular-nums">
+                              {cand.dCalculated.toFixed(4)}
                             </td>
                             <td className="px-3 py-2 text-right font-mono text-slate-600 tabular-nums">
                               {formatIntensity(cand.maxIntensity)}
                             </td>
                             <td className="px-3 py-2 text-right font-mono font-semibold text-slate-900 tabular-nums">
-                              {cand.suggestedDistance.toFixed(2)}
+                              {distanceMode === 'table-d-direct'
+                                ? formatCleanD(cand.suggestedDistance)
+                                : cand.suggestedDistance.toFixed(2)}
                             </td>
                           </tr>
                         );
