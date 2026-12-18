@@ -61,6 +61,7 @@ describe('Контракты и значения по умолчанию сло�
       showAbsorbedPoles: false,
       showPoleLabels: false,
       useBravaisMillerLabels: true,
+      negativeIndexStyle: 'overline',
     });
   });
 });

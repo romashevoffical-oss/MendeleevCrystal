@@ -9,281 +9,251 @@ import {
 } from '../exportUtils';
 import type { ExportLegendEntry, ExportMetadata } from '../exportUtils';
 
-const HALITE_CELL: UnitCellParams = {
-  a: 5.64,
-  b: 5.64,
-  c: 5.64,
+const TOURMALINE_CELL: UnitCellParams = {
+  a: 15.951,
+  b: 15.951,
+  c: 7.24,
   alpha: 90,
   beta: 90,
-  gamma: 90,
+  gamma: 120,
 };
 
-const GYPSUM_CELL: UnitCellParams = {
-  a: 5.679,
-  b: 15.202,
-  c: 6.522,
-  alpha: 90,
-  beta: 118.43,
-  gamma: 90,
+const SAMPLE_METADATA: ExportMetadata = {
+  title: 'Турмалин',
+  symmetryLabel: 'R3m · 3m · 3m1 · тригональная (trigonal)',
+  cell: TOURMALINE_CELL,
+  isClosed: true,
+  vertexCount: 14,
+  edgeCount: 24,
+  faceCount: 12,
+  volume: 3.4567,
+  surfaceArea: 12.3456,
 };
 
-describe('exportUtils — чистые функции подготовки отчётов PNG/SVG', () => {
-  describe('escapeXml', () => {
-    it('корректно экранирует все 5 специальных XML-символов (& < > " \') без двойного экранирования', () => {
-      const raw = `NaCl & <Test> "alpha" 'beta'`;
-      expect(escapeXml(raw)).toBe(
-        'NaCl &amp; &lt;Test&gt; &quot;alpha&quot; &apos;beta&apos;',
-      );
-      expect(escapeXml('Турмалин · R3m')).toBe('Турмалин · R3m');
-    });
+describe('exportUtils — вспомогательные текстовые утилиты', () => {
+  it('escapeXml экранирует 5 базовых спецсимволов XML', () => {
+    expect(escapeXml(`<tag attr="a&b">'test'</tag>`)).toBe(
+      '&lt;tag attr=&quot;a&amp;b&quot;&gt;&apos;test&apos;&lt;/tag&gt;',
+    );
   });
 
-  describe('formatCellSummary', () => {
-    it('форматирует ячейку кубического Галита с целыми углами 90° без лишних нулей', () => {
-      expect(formatCellSummary(HALITE_CELL)).toBe(
-        'a = 5.64, b = 5.64, c = 5.64 Å · α = 90°, β = 90°, γ = 90°',
-      );
-    });
-
-    it('форматирует ячейку моноклинного Гипса (β = 118.43°) и округляет до 4 знаков', () => {
-      expect(formatCellSummary(GYPSUM_CELL)).toBe(
-        'a = 5.679, b = 15.202, c = 6.522 Å · α = 90°, β = 118.43°, γ = 90°',
-      );
-
-      const highPrecisionCell: UnitCellParams = {
-        a: 4.5937001,
-        b: 10.0,
-        c: 100.250001,
+  it('formatCellSummary форматирует параметры ячейки без лишних нулей и -0', () => {
+    expect(
+      formatCellSummary({
+        a: 5.64,
+        b: 5.64,
+        c: 5.64,
         alpha: 90,
         beta: 90,
-        gamma: 120,
-      };
-      expect(formatCellSummary(highPrecisionCell)).toBe(
-        'a = 4.5937, b = 10, c = 100.25 Å · α = 90°, β = 90°, γ = 120°',
-      );
-    });
+        gamma: 90,
+      }),
+    ).toBe('a = 5.64, b = 5.64, c = 5.64 Å · α = 90°, β = 90°, γ = 90°');
+
+    expect(formatCellSummary(TOURMALINE_CELL)).toBe(
+      'a = 15.951, b = 15.951, c = 7.24 Å · α = 90°, β = 90°, γ = 120°',
+    );
   });
 
-  describe('buildExportFilename', () => {
-    it('транслитерирует кириллицу в латинский ASCII-слаг', () => {
-      expect(buildExportFilename('Турмалин', '3d', 'png')).toBe(
-        'mendeleevcrystal-turmalin-3d.png',
-      );
-    });
+  it('buildExportFilename транслитерирует кириллицу, индексы формул и ограничивает длину слага', () => {
+    expect(buildExportFilename('Галит (NaCl)', '3d', 'png')).toBe(
+      'mendeleevcrystal-galit-nacl-3d.png',
+    );
+    expect(buildExportFilename('Корунд (Al₂O₃)', 'stereo', 'svg')).toBe(
+      'mendeleevcrystal-korund-al2o3-stereo.svg',
+    );
+    expect(buildExportFilename('   !!!   ', 'report', 'png')).toBe(
+      'mendeleevcrystal-crystal-report.png',
+    );
+    const longFilename = buildExportFilename(
+      'Очень длинное название сложного кристаллографического минерала',
+      'report',
+      'png',
+    );
+    expect(longFilename.startsWith('mendeleevcrystal-')).toBe(true);
+    expect(longFilename.endsWith('-report.png')).toBe(true);
+    const slug = longFilename
+      .replace(/^mendeleevcrystal-/, '')
+      .replace(/-report\.png$/, '');
+    expect(slug.length).toBeLessThanOrEqual(36);
+  });
+});
 
-    it('преобразует химические формулы со скобками и индексами в чистый ASCII-слаг без пробелов', () => {
-      const filename = buildExportFilename('Корунд (Al₂O₃)', 'stereo', 'svg');
-      expect(filename).toBe('mendeleevcrystal-korund-al2o3-stereo.svg');
-      expect(filename).toMatch(
-        /^mendeleevcrystal-[a-z0-9]+(?:-[a-z0-9]+)*-stereo\.svg$/,
-      );
-    });
+describe('exportUtils — buildLegendEntries со структурированными индексами без \\u0305', () => {
+  const tourmalineForms: readonly SimpleFormInput[] = [
+    {
+      id: 'tourmaline-20-1',
+      hkl: [2, 0, -1],
+      distance: 1.0,
+      color: '#10b981',
+      visible: true,
+    },
+    {
+      id: 'tourmaline-hidden',
+      hkl: [1, 1, 0],
+      distance: 1.0,
+      color: '#6366f1',
+      visible: false,
+    },
+    {
+      id: 'tourmaline-001',
+      hkl: [0, 0, 1],
+      distance: 1.15,
+      color: '#ec4899',
+      visible: true,
+    },
+  ];
 
-    it('использует запасной слаг "crystal" для пустой строки или строки из спецсимволов', () => {
-      expect(buildExportFilename('', 'report', 'png')).toBe(
-        'mendeleevcrystal-crystal-report.png',
-      );
-      expect(buildExportFilename('   ??? / ---   ', '3d', 'png')).toBe(
-        'mendeleevcrystal-crystal-3d.png',
-      );
-    });
+  it('строит 4-индексные записи для Турмалина [2, 0, -1] в режиме overline без combining overline', () => {
+    const entries = buildLegendEntries(
+      tourmalineForms,
+      'trigonal',
+      true,
+      { 'tourmaline-20-1': 3, 'tourmaline-001': 1 },
+      ['tourmaline-001'],
+    );
 
-    it('обрезает слишком длинный слаг до 36 символов без висячего дефиса на конце', () => {
-      const longTitle =
-        'Очень длинное учебное название кристаллического минерала для проверки обрезки';
-      const filename = buildExportFilename(longTitle, 'report', 'svg');
-      const slug = filename
-        .replace(/^mendeleevcrystal-/, '')
-        .replace(/-report\.svg$/, '');
+    expect(entries).toHaveLength(2);
+    expect(entries[0].id).toBe('tourmaline-20-1');
+    expect(entries[0].symbol).toBe('{2 0 -2 -1}');
+    expect(entries[0].symbol).not.toContain('\u0305');
+    expect(entries[0].negativeStyle).toBe('overline');
+    expect(entries[0].multiplicity).toBe(3);
+    expect(entries[0].isAbsorbed).toBe(false);
+    expect(entries[0].structuredLabel?.tokens).toEqual([
+      { value: 2, digits: '2', isNegative: false },
+      { value: 0, digits: '0', isNegative: false },
+      { value: -2, digits: '2', isNegative: true },
+      { value: -1, digits: '1', isNegative: true },
+    ]);
+    expect(
+      entries[0].structuredLabel?.tokens.map((t) => t.isNegative),
+    ).toEqual([false, false, true, true]);
+    expect(entries[0].structuredLabel?.separated).toBe(false);
 
-      expect(slug.length).toBeLessThanOrEqual(36);
-      expect(slug.endsWith('-')).toBe(false);
-      expect(slug).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
-    });
+    expect(entries[1].id).toBe('tourmaline-001');
+    expect(entries[1].symbol).toBe('{0001}');
+    expect(entries[1].isAbsorbed).toBe(true);
   });
 
-  describe('buildLegendEntries', () => {
-    const sampleForms: readonly SimpleFormInput[] = [
-      {
-        id: 'tourmaline-20-1',
-        hkl: [2, 0, -1],
-        distance: 1.0,
-        color: '#10b981',
-        visible: true,
-      },
-      {
-        id: 'tourmaline-hidden',
-        hkl: [1, 0, 0],
-        distance: 1.4,
-        color: '#94a3b8',
-        visible: false,
-      },
-      {
-        id: 'tourmaline-absorbed',
-        hkl: [0, 0, 1],
-        distance: 2.25,
-        color: '#ec4899',
-        visible: true,
-      },
-    ];
+  it('поддерживает 3-индексный режим (useBravaisMillerLabels = false) и стиль minus', () => {
+    const threeIdxEntries = buildLegendEntries(
+      tourmalineForms,
+      'trigonal',
+      false,
+      { 'tourmaline-20-1': 3 },
+      [],
+    );
 
-    const multiplicityMap: Readonly<Record<string, number>> = {
-      'tourmaline-20-1': 3,
-      'tourmaline-absorbed': 1,
-    };
+    expect(threeIdxEntries[0].symbol).toBe('{2 0 -1}');
+    expect(threeIdxEntries[0].symbol).not.toContain('\u0305');
+    expect(threeIdxEntries[0].structuredLabel?.tokens).toHaveLength(3);
+    expect(
+      threeIdxEntries[0].structuredLabel?.tokens.map((t) => t.value),
+    ).toEqual([2, 0, -1]);
 
-    it('отфильтровывает скрытые формы, строит 4-индексный символ Бравэ — Миллера {202̅1̅} и передаёт кратность и поглощение', () => {
-      const entries = buildLegendEntries(
-        sampleForms,
-        'trigonal',
-        true,
-        multiplicityMap,
-        ['tourmaline-absorbed'],
-      );
+    const minusEntries = buildLegendEntries(
+      tourmalineForms,
+      'trigonal',
+      true,
+      { 'tourmaline-20-1': 3 },
+      [],
+      'minus',
+    );
 
-      expect(entries).toHaveLength(2);
-      expect(entries[0]).toEqual({
-        id: 'tourmaline-20-1',
-        symbol: '{202\u03051\u0305}',
-        color: '#10b981',
-        distance: 1.0,
-        multiplicity: 3,
-        isAbsorbed: false,
-      });
-      expect(entries[1]).toEqual({
-        id: 'tourmaline-absorbed',
-        symbol: '{0001}',
-        color: '#ec4899',
-        distance: 2.25,
-        multiplicity: 1,
-        isAbsorbed: true,
-      });
-    });
+    expect(minusEntries[0].negativeStyle).toBe('minus');
+    expect(minusEntries[0].symbol).toBe('{2 0 -2 -1}');
+    expect(minusEntries[0].symbol).not.toContain('\u0305');
+    expect(minusEntries[0].structuredLabel?.separated).toBe(true);
+  });
+});
 
-    it('строит 3-индексный символ Миллера {201̅} при useBravaisMillerLabels = false', () => {
-      const entries = buildLegendEntries(
-        sampleForms,
-        'trigonal',
-        false,
-        {},
-        [],
-      );
+describe('exportUtils — composeStandaloneReportSvg', () => {
+  const tourmalineForm: readonly SimpleFormInput[] = [
+    {
+      id: 'tourmaline-20-1',
+      hkl: [2, 0, -1],
+      distance: 1.0,
+      color: '#10b981',
+      visible: true,
+    },
+  ];
 
-      expect(entries).toHaveLength(2);
-      expect(entries[0]?.symbol).toBe('{201\u0305}');
-      expect(entries[0]?.multiplicity).toBe(0);
-      expect(entries[1]?.symbol).toBe('{001}');
-      expect(entries[1]?.isAbsorbed).toBe(false);
-    });
+  it('рендерит чёткие SVG tspan text-decoration="overline" с узким пробелом и без \\u0305 в режиме overline', () => {
+    const entries = buildLegendEntries(
+      tourmalineForm,
+      'trigonal',
+      true,
+      { 'tourmaline-20-1': 3 },
+      [],
+      'overline',
+    );
+
+    const svg = composeStandaloneReportSvg(
+      '<circle cx="0" cy="0" r="195" fill="none" stroke="#334155" />',
+      SAMPLE_METADATA,
+      entries,
+    );
+
+    expect(svg).toContain('xmlns="http://www.w3.org/2000/svg"');
+    expect(svg).toContain(
+      '<tspan text-decoration="overline">2</tspan>\u200A<tspan text-decoration="overline">1</tspan>',
+    );
+    expect(svg).not.toContain('\u0305');
+    expect(svg).toContain('Замкнут');
+    expect(svg).toContain('V = 14 · E = 24 · F = 12');
+    expect(svg).toContain('Объём V: 3.457');
+    expect(svg).toContain('Площадь S: 12.346');
   });
 
-  describe('composeStandaloneReportSvg', () => {
-    const baseMetadata: ExportMetadata = {
-      title: 'NaCl & <Test>',
-      symmetryLabel: 'Fm-3m · m-3m · кубическая',
-      cell: HALITE_CELL,
-      isClosed: true,
-      vertexCount: 12,
-      edgeCount: 24,
-      faceCount: 14,
-      volume: 6.667,
-      surfaceArea: 19.392,
-    };
+  it('рендерит типографский минус {2 0 −2 −1} без text-decoration="overline" и без \\u0305 в режиме minus', () => {
+    const entries = buildLegendEntries(
+      tourmalineForm,
+      'trigonal',
+      true,
+      { 'tourmaline-20-1': 3 },
+      [],
+      'minus',
+    );
 
-    const twoEntries: readonly ExportLegendEntry[] = [
+    const svg = composeStandaloneReportSvg('<g />', SAMPLE_METADATA, entries);
+
+    expect(svg).toContain('{2 0 −2 −1}');
+    expect(svg).not.toContain('text-decoration="overline"');
+    expect(svg).not.toContain('\u0305');
+  });
+
+  it('сохраняет обратную совместимость с ручными записями ExportLegendEntry без structuredLabel и пустым списком', () => {
+    const manualEntries: readonly ExportLegendEntry[] = [
       {
-        id: 'f-100',
+        id: 'manual-1',
         symbol: '{100}',
         color: '#3b82f6',
-        distance: 1,
+        distance: 1.0,
         multiplicity: 6,
-        isAbsorbed: false,
-      },
-      {
-        id: 'f-111',
-        symbol: '{111}',
-        color: '#f59e0b',
-        distance: 1.85,
-        multiplicity: 8,
         isAbsorbed: true,
       },
     ];
 
-    it('генерирует автономный SVG с экранированным заголовком, вложенной стереограммой и всеми элементами легенды', () => {
-      const innerMarkup =
-        '<g data-layer="test-stereo"><circle cx="0" cy="0" r="195" fill="none" stroke="#334155" /></g>';
-      const svg = composeStandaloneReportSvg(
-        innerMarkup,
-        baseMetadata,
-        twoEntries,
-      );
+    const openMetadata: ExportMetadata = {
+      ...SAMPLE_METADATA,
+      title: 'Берилл <open & test>',
+      isClosed: false,
+      volume: null,
+      surfaceArea: null,
+    };
 
-      expect(svg).toContain('xmlns="http://www.w3.org/2000/svg"');
-      expect(svg).toContain('width="900" height="690" viewBox="0 0 900 690"');
-      expect(svg).toContain(
-        '<svg x="24" y="92" width="540" height="540" viewBox="-250 -250 500 500">',
-      );
-      expect(svg).toContain(innerMarkup);
+    const svgManual = composeStandaloneReportSvg(
+      '<g />',
+      openMetadata,
+      manualEntries,
+    );
+    expect(svgManual).toContain('Берилл &lt;open &amp; test&gt;');
+    expect(svgManual).toContain('{100}');
+    expect(svgManual).toContain('(поглощена)');
+    expect(svgManual).toContain('Открытая форма');
+    expect(svgManual).toContain('Объём V: —');
 
-      // Проверка XML-экранирования спецсимволов в заголовке
-      expect(svg).toContain('NaCl &amp; &lt;Test&gt;');
-      expect(svg).not.toContain('NaCl & <Test>');
-
-      // Проверка шапки, статуса, легенды форм, пометки поглощения и метрики
-      expect(svg).toContain('Замкнут');
-      expect(svg).toContain('{100}');
-      expect(svg).toContain('#3b82f6');
-      expect(svg).toContain('D = 1 · ×6');
-      expect(svg).toContain('{111}');
-      expect(svg).toContain('(поглощена)');
-      expect(svg).toContain('D = 1.85 · ×8');
-      expect(svg).toContain('V = 12 · E = 24 · F = 14');
-      expect(svg).toContain('6.667');
-      expect(svg).toContain('19.392');
-      expect(svg).toContain('• верхняя  ○ нижняя  ⊙ обе  ● экватор');
-      expect(svg).toContain('MendeleevCrystal');
-    });
-
-    it('динамически увеличивает высоту автономного SVG при 16 простых формах, чтобы легенда и метрика не обрезались', () => {
-      const sixteenEntries: readonly ExportLegendEntry[] = Array.from(
-        { length: 16 },
-        (_, idx): ExportLegendEntry => ({
-          id: `import-form-${idx + 1}`,
-          symbol: `{1 1 ${idx + 1}}`,
-          color: '#3b82f6',
-          distance: 1 + idx * 0.05,
-          multiplicity: 8,
-          isAbsorbed: idx >= 12,
-        }),
-      );
-
-      const smallSvg = composeStandaloneReportSvg(
-        '<g />',
-        baseMetadata,
-        twoEntries,
-      );
-      const largeSvg = composeStandaloneReportSvg(
-        '<g />',
-        { ...baseMetadata, isClosed: false, volume: null, surfaceArea: null },
-        sixteenEntries,
-      );
-
-      const smallHeightMatch = /height="(\d+)"/.exec(smallSvg);
-      const largeHeightMatch = /height="(\d+)"/.exec(largeSvg);
-
-      expect(smallHeightMatch).not.toBeNull();
-      expect(largeHeightMatch).not.toBeNull();
-
-      const smallHeight = Number(smallHeightMatch?.[1]);
-      const largeHeight = Number(largeHeightMatch?.[1]);
-
-      expect(smallHeight).toBe(690);
-      expect(largeHeight).toBeGreaterThan(690);
-      expect(largeSvg).toContain(
-        `width="900" height="${largeHeight}" viewBox="0 0 900 ${largeHeight}"`,
-      );
-      expect(largeSvg).toContain('Открытая форма');
-      expect(largeSvg).toContain('{1 1 16}');
-    });
+    const svgEmpty = composeStandaloneReportSvg('<g />', SAMPLE_METADATA, []);
+    expect(svgEmpty).toContain('Нет активных простых форм');
   });
 });

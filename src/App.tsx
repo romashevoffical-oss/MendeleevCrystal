@@ -5,6 +5,8 @@ import {
   Box,
   CheckCircle2,
   Compass,
+  Download,
+  FilePlus,
   RotateCcw,
   X,
 } from 'lucide-react';
@@ -25,8 +27,8 @@ import {
   CrystalCanvas,
   DEFAULT_VIEWER_3D_SETTINGS,
   DEFAULT_VIEWER_STEREO_SETTINGS,
+  MillerLabel,
   StereoProjection,
-  formatPoleLabel,
 } from './viewer/index';
 import type {
   CameraPresetView,
@@ -51,6 +53,33 @@ import type {
   MineralPreset,
 } from './ui/index';
 
+/** Базовые параметры элементарной ячейки (Å, °) для стартового пустого проекта. */
+const DEFAULT_BLANK_CELL: UnitCellParams = {
+  a: 5,
+  b: 5,
+  c: 5,
+  alpha: 90,
+  beta: 90,
+  gamma: 90,
+};
+
+/** Базовая пространственная группа симметрии для стартового пустого проекта. */
+const DEFAULT_BLANK_SYMMETRY = 'P1';
+
+/** Расширение глобального объекта `window` флагом однофайловой офлайн-сборки. */
+type StandaloneWindow = Window & {
+  readonly __MENDELEEV_STANDALONE__?: boolean;
+};
+
+/** Признак запуска приложения в автономной локальной сборке (`MendeleevCrystal-Local.html` или `file://`). */
+const IS_STANDALONE_APP: boolean =
+  typeof window !== 'undefined' &&
+  (Boolean((window as StandaloneWindow).__MENDELEEV_STANDALONE__) ||
+    window.location.protocol === 'file:');
+
+/** Ссылка для скачивания автономной однофайловой офлайн-версии из текущей публикации. */
+const OFFLINE_HTML_DOWNLOAD_HREF = `${import.meta.env.BASE_URL}MendeleevCrystal-Local.html`;
+
 /** Кнопки стандартных кристаллографических ракурсов 3D-камеры. */
 const CAMERA_PRESET_BUTTONS: readonly {
   readonly view: CameraPresetView;
@@ -71,8 +100,7 @@ type CrystalBuildResult =
 interface InspectedPoleDetails {
   readonly pole: StereoPole;
   readonly planeGeom: PlaneGeometry;
-  readonly poleLabel: string;
-  readonly formLabel: string;
+  readonly seedHkl: MillerIndices;
   readonly multiplicity: number;
   readonly visibleFacesInForm: number;
   readonly statusText: 'Видима на кристалле' | 'Поглощена';
@@ -110,14 +138,31 @@ function allocateUniqueId(
   return candidate;
 }
 
-/** Форматирует символ простой формы `{hkl}` или `{hkil}` с надстрочной чертой для отрицательных индексов. */
-function formatFormLabel(
-  hkl: MillerIndices,
-  system: CrystalSystem,
-  useBravaisMiller: boolean,
+/** Формирует заголовок кристалла для метаданных экспорта из названия и формулы вещества. */
+function buildExportTitle(
+  substanceName: string,
+  substanceFormula: string,
+  activePreset: MineralPreset | null,
 ): string {
-  const poleLabel = formatPoleLabel(hkl, system, useBravaisMiller);
-  return `{${poleLabel.slice(1, -1)}}`;
+  const cleanName = substanceName.trim();
+  const cleanFormula = substanceFormula.trim();
+  if (cleanName.length > 0 && cleanFormula.length > 0) {
+    if (
+      activePreset !== null &&
+      cleanName === activePreset.name &&
+      cleanFormula === activePreset.formula
+    ) {
+      return cleanName;
+    }
+    return `${cleanName} (${cleanFormula})`;
+  }
+  if (cleanName.length > 0) {
+    return cleanName;
+  }
+  if (cleanFormula.length > 0) {
+    return cleanFormula;
+  }
+  return '';
 }
 
 /** Форматирует подпись кристаллографического пояса `[uvw]` для панели стереограммы. */
@@ -167,28 +212,21 @@ function getToggleChipClass(isActive: boolean): string {
 
 /** Главный интерактивный двухпанельный стенд и конструктор кристаллов MendeleevCrystal (`3D ↔ SVG`). */
 export function App(): React.JSX.Element {
-  const initialPreset = MINERAL_PRESETS[0];
-
-  const [activePresetId, setActivePresetId] = useState<string>(
-    initialPreset.id,
-  );
-  const [cell, setCell] = useState<UnitCellParams>(initialPreset.cell);
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
+  const [substanceName, setSubstanceName] = useState<string>('');
+  const [substanceFormula, setSubstanceFormula] = useState<string>('');
+  const [cell, setCell] = useState<UnitCellParams>(DEFAULT_BLANK_CELL);
   const [symmetry, setSymmetry] = useState<string | number>(
-    initialPreset.symmetry,
+    DEFAULT_BLANK_SYMMETRY,
   );
   const [setting, setSetting] = useState<SymmetrySetting | undefined>(
-    initialPreset.setting,
+    undefined,
   );
   const [lockConstraints, setLockConstraints] = useState<boolean>(true);
   const [isMincrystModalOpen, setIsMincrystModalOpen] =
     useState<boolean>(false);
-
-  const [forms, setForms] = useState<readonly SimpleFormInput[]>(
-    initialPreset.forms,
-  );
-  const [zones, setZones] = useState<readonly ZoneOverlayItem[]>(
-    initialPreset.defaultZones ?? [],
-  );
+  const [forms, setForms] = useState<readonly SimpleFormInput[]>([]);
+  const [zones, setZones] = useState<readonly ZoneOverlayItem[]>([]);
   const [viewer3DSettings, setViewer3DSettings] = useState<Viewer3DSettings>(
     DEFAULT_VIEWER_3D_SETTINGS,
   );
@@ -206,13 +244,15 @@ export function App(): React.JSX.Element {
   const [selectedPoleIndex, setSelectedPoleIndex] = useState<number | null>(
     null,
   );
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
-  const activePreset: MineralPreset = useMemo(
+  const activePreset: MineralPreset | null = useMemo(
     () =>
-      MINERAL_PRESETS.find((item) => item.id === activePresetId) ??
-      MINERAL_PRESETS[0],
+      activePresetId !== null
+        ? (MINERAL_PRESETS.find((item) => item.id === activePresetId) ?? null)
+        : null,
     [activePresetId],
   );
 
@@ -269,9 +309,7 @@ export function App(): React.JSX.Element {
     if (pole === undefined) {
       return null;
     }
-    const system = crystal.symmetry.pointGroup.system;
     const planeGeom = computePlane(crystal.lattice, pole.hkl);
-
     let multiplicity = 0;
     let visibleFacesInForm = 0;
     for (const candidate of crystal.projection.poles) {
@@ -282,39 +320,47 @@ export function App(): React.JSX.Element {
         }
       }
     }
-
     const parentForm = forms.find((f) => f.id === pole.formId);
     const seedHkl = parentForm !== undefined ? parentForm.hkl : pole.hkl;
-
     return {
       pole,
       planeGeom,
-      poleLabel: formatPoleLabel(
-        pole.hkl,
-        system,
-        stereoSettings.useBravaisMillerLabels,
-      ),
-      formLabel: formatFormLabel(
-        seedHkl,
-        system,
-        stereoSettings.useBravaisMillerLabels,
-      ),
+      seedHkl,
       multiplicity,
       visibleFacesInForm,
       statusText: pole.isPresentOnMesh ? 'Видима на кристалле' : 'Поглощена',
     };
-  }, [
-    crystal,
-    inspectedPoleIndex,
-    forms,
-    stereoSettings.useBravaisMillerLabels,
-  ]);
+  }, [crystal, inspectedPoleIndex, forms]);
 
-  const handleSelectPreset = (nextPresetId: string): void => {
-    const nextPreset =
-      MINERAL_PRESETS.find((item) => item.id === nextPresetId) ??
-      MINERAL_PRESETS[0];
+  const handleNewBlankCrystal = (): void => {
+    setActivePresetId(null);
+    setSubstanceName('');
+    setSubstanceFormula('');
+    setCell(DEFAULT_BLANK_CELL);
+    setSymmetry(DEFAULT_BLANK_SYMMETRY);
+    setSetting(undefined);
+    setForms([]);
+    setZones([]);
+    setHoveredPoleIndex(null);
+    setSelectedPoleIndex(null);
+    setCameraPreset((prev) => ({
+      view: 'isometric',
+      nonce: prev.nonce + 1,
+    }));
+  };
+
+  const handleSelectPreset = (presetId: string): void => {
+    if (presetId === '') {
+      handleNewBlankCrystal();
+      return;
+    }
+    const nextPreset = MINERAL_PRESETS.find((item) => item.id === presetId);
+    if (nextPreset === undefined) {
+      return;
+    }
     setActivePresetId(nextPreset.id);
+    setSubstanceName(nextPreset.name);
+    setSubstanceFormula(nextPreset.formula);
     setCell(nextPreset.cell);
     setSymmetry(nextPreset.symmetry);
     setSetting(nextPreset.setting);
@@ -408,9 +454,7 @@ export function App(): React.JSX.Element {
 
   const handleChangeFormColor = (formId: string, color: string): void => {
     setForms((prev) =>
-      prev.map((form) =>
-        form.id === formId ? { ...form, color } : form,
-      ),
+      prev.map((form) => (form.id === formId ? { ...form, color } : form)),
     );
   };
 
@@ -421,7 +465,7 @@ export function App(): React.JSX.Element {
   };
 
   const handleResetForms = (): void => {
-    setForms(activePreset.forms);
+    setForms(activePreset !== null ? activePreset.forms : []);
     setHoveredPoleIndex(null);
     setSelectedPoleIndex(null);
   };
@@ -515,11 +559,17 @@ export function App(): React.JSX.Element {
     crystal !== null ? crystal.symmetry.pointGroup.system : 'cubic';
   const supportsBravaisMiller =
     crystalSystem === 'trigonal' || crystalSystem === 'hexagonal';
+  const hasVisibleForms = forms.some((form) => form.visible);
+
+  const exportTitle = useMemo(
+    () => buildExportTitle(substanceName, substanceFormula, activePreset),
+    [substanceName, substanceFormula, activePreset],
+  );
 
   const exportMetadata = useMemo((): ExportMetadata => {
     if (crystal === null) {
       return {
-        title: activePreset.name,
+        title: exportTitle,
         symmetryLabel: String(symmetry),
         cell,
         isClosed: false,
@@ -531,7 +581,7 @@ export function App(): React.JSX.Element {
       };
     }
     return {
-      title: activePreset.name,
+      title: exportTitle,
       symmetryLabel: formatSymmetryBadge(crystal.symmetry),
       cell,
       isClosed: crystal.mesh.isClosed,
@@ -541,7 +591,7 @@ export function App(): React.JSX.Element {
       volume: crystal.mesh.volume,
       surfaceArea: crystal.mesh.surfaceArea,
     };
-  }, [crystal, activePreset.name, symmetry, cell]);
+  }, [crystal, exportTitle, symmetry, cell]);
 
   const legendEntries = useMemo((): readonly ExportLegendEntry[] => {
     if (crystal === null) {
@@ -553,12 +603,14 @@ export function App(): React.JSX.Element {
       stereoSettings.useBravaisMillerLabels,
       formMultiplicityMap,
       crystal.diagnostics.degenerateFormIds,
+      stereoSettings.negativeIndexStyle,
     );
   }, [
     crystal,
     forms,
     crystalSystem,
     stereoSettings.useBravaisMillerLabels,
+    stereoSettings.negativeIndexStyle,
     formMultiplicityMap,
   ]);
 
@@ -577,13 +629,16 @@ export function App(): React.JSX.Element {
                   MendeleevCrystal
                 </span>
               </div>
-
               {crystal !== null && (
                 <>
                   <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-2.5 py-1 font-mono text-xs font-medium text-slate-700">
                     {formatSymmetryBadge(crystal.symmetry)}
                   </span>
-                  {crystal.diagnostics.isClosed ? (
+                  {!hasVisibleForms ? (
+                    <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">
+                      Нет форм
+                    </span>
+                  ) : crystal.diagnostics.isClosed ? (
                     <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800">
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
                       Замкнут
@@ -597,44 +652,73 @@ export function App(): React.JSX.Element {
                 </>
               )}
             </div>
-
-            {/* Селектор учебных пресетов минералов */}
-            <nav
-              aria-label="Учебные пресеты кристаллов"
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              {MINERAL_PRESETS.map((preset) => {
-                const isSelected = preset.id === activePreset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => {
-                      handleSelectPreset(preset.id);
-                    }}
-                    title={`${preset.formula} — ${preset.description}`}
-                    className={
-                      isSelected
-                        ? 'rounded-lg border border-blue-600 bg-blue-600 px-2.5 py-1 text-xs font-semibold text-white shadow-2xs transition-colors cursor-pointer'
-                        : 'rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-100 cursor-pointer'
-                    }
-                  >
+            {/* Кнопка нового проекта, компактный селектор шаблонов и ссылка на офлайн-версию */}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleNewBlankCrystal}
+                title="Очистить рабочую область и начать новый кристалл с пустого листа"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition-colors hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+              >
+                <FilePlus className="h-3.5 w-3.5 text-blue-600" />
+                Новый кристалл
+              </button>
+              <select
+                aria-label="Шаблоны минералов"
+                value={activePresetId ?? ''}
+                onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
+                  handleSelectPreset(e.target.value);
+                }}
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-800 shadow-2xs transition-colors hover:border-slate-300 hover:bg-white focus:border-blue-500 focus:bg-white focus:outline-none cursor-pointer"
+              >
+                <option value="">Шаблоны минералов (пустой)…</option>
+                {MINERAL_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
                     {preset.name}
-                  </button>
-                );
-              })}
-            </nav>
+                  </option>
+                ))}
+              </select>
+              {IS_STANDALONE_APP ? (
+                <span className="inline-flex items-center rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800">
+                  Локальная версия
+                </span>
+              ) : (
+                <a
+                  href={OFFLINE_HTML_DOWNLOAD_HREF}
+                  download="MendeleevCrystal-Local.html"
+                  title="Скачать автономную локальную версию MendeleevCrystal в одном HTML-файле (работает без интернета)"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-800 shadow-2xs transition-colors hover:border-blue-300 hover:bg-blue-100"
+                >
+                  <Download className="h-3.5 w-3.5 text-blue-600" />
+                  Офлайн HTML
+                </a>
+              )}
+            </div>
           </div>
-
-          {/* Подстрока активного пресета, живых параметров ячейки и экспорта в 1 клик */}
+          {/* Подстрока названия/формулы вещества, живых параметров ячейки и экспорта в 1 клик */}
           <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-slate-100 pt-2 text-xs text-slate-600">
-            <p className="min-w-[220px] flex-1 truncate">
-              <span className="font-semibold text-slate-800">
-                {activePreset.formula}
-              </span>
-              <span className="mx-1.5 text-slate-300">·</span>
-              <span>{activePreset.description}</span>
-            </p>
+            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+              <input
+                type="text"
+                value={substanceName}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                  setSubstanceName(e.target.value);
+                }}
+                placeholder="Название вещества (не задано)"
+                aria-label="Название вещества"
+                className="w-56 max-w-full rounded-md border border-slate-200 bg-slate-50/70 px-2.5 py-1 text-xs font-semibold text-slate-800 placeholder:font-normal placeholder:text-slate-400 transition-colors focus:border-blue-500 focus:bg-white focus:outline-none"
+              />
+              <input
+                type="text"
+                value={substanceFormula}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                  setSubstanceFormula(e.target.value);
+                }}
+                placeholder="Формула / заметка"
+                aria-label="Химическая формула или заметка"
+                className="w-52 max-w-full rounded-md border border-slate-200 bg-slate-50/70 px-2.5 py-1 text-xs text-slate-700 placeholder:text-slate-400 transition-colors focus:border-blue-500 focus:bg-white focus:outline-none"
+              />
+            </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
               <span className="font-mono text-[11px] text-slate-500 tabular-nums">
                 a={cell.a} b={cell.b} c={cell.c} Å · α={cell.alpha}° β=
@@ -651,7 +735,6 @@ export function App(): React.JSX.Element {
           </div>
         </div>
       </header>
-
       {/* Основной контент страницы */}
       <main className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-4 p-4 sm:px-6">
         {!buildResult.ok ? (
@@ -671,12 +754,16 @@ export function App(): React.JSX.Element {
             <button
               type="button"
               onClick={() => {
-                handleSelectPreset(activePreset.id);
+                if (activePreset !== null) {
+                  handleSelectPreset(activePreset.id);
+                } else {
+                  handleNewBlankCrystal();
+                }
               }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-800 hover:bg-red-100 cursor-pointer"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              Сбросить к пресету
+              {activePreset !== null ? 'Сбросить к пресету' : 'Новый кристалл'}
             </button>
           </div>
         ) : (
@@ -693,7 +780,6 @@ export function App(): React.JSX.Element {
                         3D-полиэдр Вульфа
                       </h2>
                     </div>
-
                     {/* Ракурсы камеры и режим Орто / Перспектива */}
                     <div className="flex flex-wrap items-center gap-1">
                       <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5">
@@ -720,7 +806,6 @@ export function App(): React.JSX.Element {
                           );
                         })}
                       </div>
-
                       <button
                         type="button"
                         onClick={() => {
@@ -741,7 +826,6 @@ export function App(): React.JSX.Element {
                       </button>
                     </div>
                   </div>
-
                   {/* Вторая строка инструментов 3D: слои и прозрачность */}
                   <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 bg-white px-3.5 py-2">
                     <button
@@ -800,7 +884,6 @@ export function App(): React.JSX.Element {
                     >
                       Прозрачность
                     </button>
-
                     {viewer3DSettings.transparentFaces && (
                       <label className="ml-1 inline-flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs text-slate-700">
                         <span className="text-[11px] text-slate-500">α</span>
@@ -829,7 +912,6 @@ export function App(): React.JSX.Element {
                       </label>
                     )}
                   </div>
-
                   {/* 3D WebGL-холст */}
                   <div className="h-[420px] lg:h-[520px] w-full bg-slate-50">
                     <CrystalCanvas
@@ -844,7 +926,6 @@ export function App(): React.JSX.Element {
                       canvasRef={canvasRef}
                     />
                   </div>
-
                   {/* Нижняя строка метрики меша */}
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/80 px-3.5 py-2 text-xs text-slate-600">
                     <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
@@ -887,7 +968,6 @@ export function App(): React.JSX.Element {
                     </div>
                   </div>
                 </div>
-
                 {/* Правая карточка — Гномостереографическая проекция (StereoProjection) */}
                 <div className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
@@ -901,7 +981,6 @@ export function App(): React.JSX.Element {
                       +Z в центре · +Y вправо · +X вниз
                     </span>
                   </div>
-
                   {/* Панель слоёв стереограммы */}
                   <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 bg-white px-3.5 py-2">
                     <button
@@ -964,6 +1043,36 @@ export function App(): React.JSX.Element {
                     >
                       Поглощённые
                     </button>
+                    <button
+                      type="button"
+                      aria-pressed={
+                        stereoSettings.negativeIndexStyle === 'overline'
+                      }
+                      onClick={() => {
+                        setStereoSettings((prev) => ({
+                          ...prev,
+                          negativeIndexStyle:
+                            prev.negativeIndexStyle === 'overline'
+                              ? 'minus'
+                              : 'overline',
+                        }));
+                      }}
+                      title="Переключить стиль отрицательных индексов Миллера: надстрочная черта или знак минус"
+                      className={getToggleChipClass(
+                        stereoSettings.negativeIndexStyle === 'overline',
+                      )}
+                    >
+                      {stereoSettings.negativeIndexStyle === 'overline' ? (
+                        <span>
+                          Индекс:{' '}
+                          <span className="inline-block border-t-[1.5px] border-current leading-none pt-0.5 font-mono">
+                            h
+                          </span>
+                        </span>
+                      ) : (
+                        'Индекс: −h'
+                      )}
+                    </button>
                     {supportsBravaisMiller && (
                       <button
                         type="button"
@@ -997,7 +1106,6 @@ export function App(): React.JSX.Element {
                         </button>
                       ))}
                   </div>
-
                   {/* Квадратный контейнер SVG-стереограммы */}
                   <div className="h-[420px] lg:h-[520px] flex items-center justify-center bg-white p-2">
                     <div className="aspect-square h-full max-h-full max-w-full">
@@ -1017,7 +1125,6 @@ export function App(): React.JSX.Element {
                       />
                     </div>
                   </div>
-
                   {/* Легенда символов полусфер */}
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/80 px-3.5 py-2 text-xs text-slate-600">
                     <div className="flex flex-wrap items-center gap-3">
@@ -1046,7 +1153,6 @@ export function App(): React.JSX.Element {
                   </div>
                 </div>
               </section>
-
               {/* 3. Нижняя рабочая зона: Симметрия + Инспектор (слева) и Формы + Пояса (справа) */}
               <section className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
                 {/* Левая колонка: CellSymmetryEditor + Инспектор грани / полюса */}
@@ -1062,7 +1168,6 @@ export function App(): React.JSX.Element {
                     onChangeSymmetry={handleChangeSymmetry}
                     onToggleLockConstraints={handleToggleLockConstraints}
                   />
-
                   {/* Компактная карточка «Инспектор грани / полюса» */}
                   <div className="flex flex-col rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
                     <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
@@ -1097,7 +1202,6 @@ export function App(): React.JSX.Element {
                         </button>
                       )}
                     </div>
-
                     {inspectedDetails !== null ? (
                       <div className="mt-3 flex flex-col gap-3">
                         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
@@ -1108,11 +1212,29 @@ export function App(): React.JSX.Element {
                                 backgroundColor: inspectedDetails.pole.color,
                               }}
                             />
-                            <span className="font-mono text-base font-bold text-slate-900">
-                              {inspectedDetails.poleLabel}
-                            </span>
+                            <MillerLabel
+                              hkl={inspectedDetails.pole.hkl}
+                              system={crystalSystem}
+                              useBravaisMiller={
+                                stereoSettings.useBravaisMillerLabels
+                              }
+                              brackets="pole"
+                              negativeStyle={stereoSettings.negativeIndexStyle}
+                              className="font-mono text-base font-bold text-slate-900"
+                            />
                             <span className="font-mono text-xs text-slate-500">
-                              форма {inspectedDetails.formLabel}
+                              форма{' '}
+                              <MillerLabel
+                                hkl={inspectedDetails.seedHkl}
+                                system={crystalSystem}
+                                useBravaisMiller={
+                                  stereoSettings.useBravaisMillerLabels
+                                }
+                                brackets="form"
+                                negativeStyle={
+                                  stereoSettings.negativeIndexStyle
+                                }
+                              />
                             </span>
                           </div>
                           <span
@@ -1125,7 +1247,6 @@ export function App(): React.JSX.Element {
                             {inspectedDetails.statusText}
                           </span>
                         </div>
-
                         <dl className="grid grid-cols-2 gap-2.5 text-xs">
                           <div className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
                             <dt className="text-slate-500">ID простой формы</dt>
@@ -1197,7 +1318,6 @@ export function App(): React.JSX.Element {
                     )}
                   </div>
                 </div>
-
                 {/* Правая колонка: FormsAndZonesPanel */}
                 <div className="xl:col-span-7">
                   <FormsAndZonesPanel
@@ -1207,6 +1327,7 @@ export function App(): React.JSX.Element {
                     useBravaisMillerLabels={
                       stereoSettings.useBravaisMillerLabels
                     }
+                    negativeIndexStyle={stereoSettings.negativeIndexStyle}
                     diagnostics={crystal.diagnostics}
                     formMultiplicityMap={formMultiplicityMap}
                     onAddForm={handleAddForm}
@@ -1229,7 +1350,6 @@ export function App(): React.JSX.Element {
           )
         )}
       </main>
-
       {/* Модальное окно импорта таблиц JCPDS / MINCRYST */}
       {crystal !== null && (
         <MincrystImportModal
@@ -1237,6 +1357,7 @@ export function App(): React.JSX.Element {
           lattice={crystal.lattice}
           pointGroup={crystal.symmetry.pointGroup}
           useBravaisMillerLabels={stereoSettings.useBravaisMillerLabels}
+          negativeIndexStyle={stereoSettings.negativeIndexStyle}
           onClose={() => {
             setIsMincrystModalOpen(false);
           }}

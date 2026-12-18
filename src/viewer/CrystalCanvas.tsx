@@ -841,7 +841,7 @@ export function CrystalCanvas({
     settings.showFaceNormals,
   ]);
 
-  // 6. Кристаллографические базисные оси a, b, c
+  // 6а. Построение геометрии и спрайтов кристаллографических осей a, b, c (единичный масштаб)
   useEffect(() => {
     const ctx = sceneContextRef.current;
     if (ctx === null) {
@@ -852,11 +852,21 @@ export function CrystalCanvas({
     if (!settings.showAxes) {
       return;
     }
-    const axisSpecs = buildCrystallographicAxes(lattice, mesh.boundingRadius);
+    const axisSpecs = buildCrystallographicAxes(lattice, 1);
     for (const spec of axisSpecs) {
       appendAxisObjects(ctx.axesGroup, spec);
     }
-  }, [lattice, mesh.boundingRadius, settings.showAxes]);
+    ctx.axesGroup.scale.setScalar(Math.max(boundingRadiusRef.current, 1));
+  }, [lattice, settings.showAxes]);
+
+  // 6б. Плавное масштабирование осей по текущему радиусу кристалла без пересоздания геометрии и текстур
+  useEffect(() => {
+    const ctx = sceneContextRef.current;
+    if (ctx === null) {
+      return;
+    }
+    ctx.axesGroup.scale.setScalar(Math.max(mesh.boundingRadius, 1));
+  }, [mesh.boundingRadius]);
 
   // 7. Бесшовное переключение проекции камеры orthographic ↔ perspective
   useEffect(() => {

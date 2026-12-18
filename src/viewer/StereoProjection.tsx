@@ -1,4 +1,4 @@
-import { useId, useMemo } from 'react';
+import { Fragment, useId, useMemo } from 'react';
 import type * as React from 'react';
 import { computeZoneCircle } from '../core/index';
 import type {
@@ -9,6 +9,11 @@ import type {
   StereoProjectionData,
   SymmetryAxisProjection,
 } from '../core/index';
+import { buildStructuredMillerLabel } from './millerFormat';
+import type {
+  NegativeIndexStyle,
+  StructuredMillerLabel,
+} from './millerFormat';
 import {
   buildRegularPolygonPoints,
   computePoleLabelOffset,
@@ -23,7 +28,6 @@ import type {
   ZoneOverlayItem,
 } from './types';
 import {
-  formatPoleLabel,
   formatSvgNumber,
   generateWulffNet,
   traceToSvgPath,
@@ -31,19 +35,17 @@ import {
 
 /** Радиус внешней окружности проекций в фиксированном `viewBox="-250 -250 500 500"`. */
 const CIRCLE_RADIUS = 195;
-
 /** Угловой шаг экваториальной сетки Вульфа (в градусах). */
 const WULFF_NET_STEP_DEG = 10;
-
 /** Длина внешних азимутальных рисок на окружности проекций (в пикселях SVG). */
 const AZIMUTH_TICK_LENGTH = 5;
-
 /** Цвет значков осей симметрии `L_n` / `-L_n`. */
 const AXIS_GLYPH_FILL = '#991b1b';
-
 /** Цвет следов зеркальных плоскостей симметрии `m`. */
 const MIRROR_TRACE_COLOR = '#dc2626';
-
+/** Моноширинный шрифт подписей полюсов для ровной ширины цифр и чёткого выравнивания надстрочной черты. */
+const POLE_LABEL_FONT_FAMILY =
+  'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 /** Коэффициент перевода градусов в радианы (`π / 180`). */
 const DEG_TO_RAD = Math.PI / 180;
 
@@ -120,6 +122,47 @@ interface DecoratedPoleMarker {
   readonly zPriority: number;
 }
 
+/** Формирует содержимое SVG-элемента `<text>` для структурированной подписи `(hkl)` / `(hkil)` без `\u0305`. */
+function renderSvgMillerLabelContent(
+  structured: StructuredMillerLabel,
+  negativeStyle: NegativeIndexStyle,
+): React.ReactNode {
+  if (negativeStyle === 'minus') {
+    const separator = structured.separated ? ' ' : '';
+    const body = structured.tokens
+      .map((token) => (token.isNegative ? `−${token.digits}` : token.digits))
+      .join(separator);
+    return `${structured.openBracket}${body}${structured.closeBracket}`;
+  }
+
+  return (
+    <>
+      {structured.openBracket}
+      {structured.tokens.map((token, idx) => {
+        const prefix =
+          idx > 0
+            ? structured.separated
+              ? ' '
+              : token.isNegative && structured.tokens[idx - 1].isNegative
+                ? '\u200A'
+                : null
+            : null;
+        return (
+          <Fragment key={idx}>
+            {prefix}
+            {token.isNegative ? (
+              <tspan textDecoration="overline">{token.digits}</tspan>
+            ) : (
+              <tspan>{token.digits}</tspan>
+            )}
+          </Fragment>
+        );
+      })}
+      {structured.closeBracket}
+    </>
+  );
+}
+
 /** Отрисовывает кристаллографический символ оси симметрии (`2`, `3`, `-3`, `4`, `-4`, `6`, `-6`) в `(0, 0)`. */
 function renderSymmetryAxisGlyph(
   axis: SymmetryAxisProjection,
@@ -192,7 +235,6 @@ function renderPoleHemisphereSymbol(
 ): React.JSX.Element {
   const scale = isDirectActive ? 1.22 : 1;
   const dashArray = marker.isAbsorbed ? '2.2 1.6' : undefined;
-
   switch (marker.visualKind) {
     case 'upper':
       return (
@@ -313,14 +355,18 @@ export function StereoProjection({
   const mirrorPlaneTraces = useMemo(() => {
     if (!settings.showSymmetryElements) {
       return {
-        clippedPaths: [] as readonly { readonly key: string; readonly d: string }[],
-        circlePaths: [] as readonly { readonly key: string; readonly d: string }[],
+        clippedPaths: [] as readonly {
+          readonly key: string;
+          readonly d: string;
+        }[],
+        circlePaths: [] as readonly {
+          readonly key: string;
+          readonly d: string;
+        }[],
       };
     }
-
     const clippedPaths: { readonly key: string; readonly d: string }[] = [];
     const circlePaths: { readonly key: string; readonly d: string }[] = [];
-
     projection.mirrorPlanes.forEach((mp: MirrorPlaneProjection, idx: number) => {
       const key = `mirror-${idx}-${formatSvgNumber(mp.normal[0])}-${formatSvgNumber(mp.normal[1])}-${formatSvgNumber(mp.normal[2])}`;
       const d = traceToSvgPath(mp.trace, CIRCLE_RADIUS);
@@ -330,7 +376,6 @@ export function StereoProjection({
         clippedPaths.push({ key, d });
       }
     });
-
     return { clippedPaths, circlePaths };
   }, [settings.showSymmetryElements, projection.mirrorPlanes]);
 
@@ -361,29 +406,24 @@ export function StereoProjection({
         marker.secondaryPole !== null &&
         marker.secondaryPole.poleIndex === activePoleIndex;
       const isDirectActive = isPrimaryActive || isSecondaryActive;
-
       const isFormHighlighted =
         !isDirectActive &&
         highlightEquivalentForm &&
         activePole !== null &&
         (marker.primaryPole.formId === activePole.formId ||
           marker.secondaryPole?.formId === activePole.formId);
-
       const isSecondarySelected =
         marker.secondaryPole !== null &&
         highlight.selectedPoleIndex === marker.secondaryPole.poleIndex;
-
       const displayPole =
         marker.secondaryPole !== null &&
         (isSecondaryActive || (activePoleIndex === null && isSecondarySelected))
           ? marker.secondaryPole
           : marker.primaryPole;
-
       const hoverTargetPoleIndex =
         marker.secondaryPole !== null && isSecondarySelected
           ? marker.secondaryPole.poleIndex
           : marker.primaryPole.poleIndex;
-
       let zPriority = 1;
       if (isDirectActive) {
         zPriority = 3;
@@ -392,7 +432,6 @@ export function StereoProjection({
       } else if (marker.isAbsorbed) {
         zPriority = 0;
       }
-
       return {
         marker,
         cx: formatSvgNumber(marker.x * CIRCLE_RADIUS),
@@ -405,7 +444,6 @@ export function StereoProjection({
         zPriority,
       };
     });
-
     items.sort((a, b) => a.zPriority - b.zPriority);
     return items;
   }, [
@@ -497,7 +535,6 @@ export function StereoProjection({
           stroke="#334155"
           strokeWidth={1.6}
         />
-
         {OUTER_AZIMUTH_TICKS.map((tick) => (
           <line
             key={`tick-${tick.angleDeg}`}
@@ -509,7 +546,6 @@ export function StereoProjection({
             strokeWidth={1}
           />
         ))}
-
         {/* Центральное перекрестие +Z */}
         <line
           x1={-4}
@@ -537,7 +573,6 @@ export function StereoProjection({
         >
           +Z
         </text>
-
         {/* Ориентир +Y (φ=0°) справа */}
         <text
           x={246}
@@ -549,7 +584,6 @@ export function StereoProjection({
         >
           +Y (φ=0°)
         </text>
-
         {/* Ориентир +X (φ=90°) снизу */}
         <text
           x={0}
@@ -579,7 +613,6 @@ export function StereoProjection({
               ))}
             </g>
           )}
-
           {mirrorPlaneTraces.circlePaths.map((item) => (
             <path
               key={item.key}
@@ -589,7 +622,6 @@ export function StereoProjection({
               strokeWidth={2.4}
             />
           ))}
-
           {projection.rotationAxes.map((axis, axisIdx) => {
             const positions = expandAxisMarkerPositions(axis, CIRCLE_RADIUS);
             return positions.map((pos, posIdx) => {
@@ -622,16 +654,25 @@ export function StereoProjection({
             formHighlightColor,
             hoverTargetPoleIndex,
           } = item;
-
-          const primaryLabel = formatPoleLabel(
+          const primaryStructured = buildStructuredMillerLabel(
             marker.primaryPole.hkl,
             crystalSystem,
             settings.useBravaisMillerLabels,
+            'pole',
+            settings.negativeIndexStyle,
           );
           const tooltipText =
             marker.secondaryPole !== null
-              ? `${primaryLabel} / ${formatPoleLabel(marker.secondaryPole.hkl, crystalSystem, settings.useBravaisMillerLabels)}`
-              : primaryLabel;
+              ? `${primaryStructured.plainText} / ${
+                  buildStructuredMillerLabel(
+                    marker.secondaryPole.hkl,
+                    crystalSystem,
+                    settings.useBravaisMillerLabels,
+                    'pole',
+                    settings.negativeIndexStyle,
+                  ).plainText
+                }`
+              : primaryStructured.plainText;
 
           return (
             <g
@@ -655,10 +696,8 @@ export function StereoProjection({
               }}
             >
               <title>{tooltipText}</title>
-
               {/* Увеличенная прозрачная зона попадания курсора */}
               <circle cx={0} cy={0} r={10} fill="transparent" />
-
               {/* Мягкое кольцо подсветки эквивалентной простой формы */}
               {isFormHighlighted && (
                 <circle
@@ -671,7 +710,6 @@ export function StereoProjection({
                   opacity={0.55}
                 />
               )}
-
               {/* Выразительное двойное кольцо подсветки активного/выбранного полюса */}
               {isDirectActive && (
                 <>
@@ -693,7 +731,6 @@ export function StereoProjection({
                   />
                 </>
               )}
-
               {/* Символ полусферы полюса */}
               <g opacity={marker.isAbsorbed ? 0.45 : 1}>
                 {renderPoleHemisphereSymbol(marker, isDirectActive)}
@@ -709,11 +746,12 @@ export function StereoProjection({
             if (!isDirectActive && !settings.showPoleLabels) {
               return null;
             }
-
-            const label = formatPoleLabel(
+            const structuredLabel = buildStructuredMillerLabel(
               displayPole.hkl,
               crystalSystem,
               settings.useBravaisMillerLabels,
+              'pole',
+              settings.negativeIndexStyle,
             );
             const { lx, ly, textAnchor } = computePoleLabelOffset(
               marker.x,
@@ -721,7 +759,6 @@ export function StereoProjection({
               CIRCLE_RADIUS,
               isDirectActive ? 14 : 12,
             );
-
             return (
               <text
                 key={`label-${marker.key}`}
@@ -729,6 +766,7 @@ export function StereoProjection({
                 y={formatSvgNumber(ly)}
                 textAnchor={textAnchor}
                 dominantBaseline="central"
+                fontFamily={POLE_LABEL_FONT_FAMILY}
                 fontSize={isDirectActive ? 11.5 : 10.5}
                 fontWeight={isDirectActive ? 700 : 600}
                 fill={isDirectActive ? '#0f172a' : '#1e293b'}
@@ -738,7 +776,10 @@ export function StereoProjection({
                 style={{ paintOrder: 'stroke' }}
                 opacity={marker.isAbsorbed && !isDirectActive ? 0.65 : 1}
               >
-                {label}
+                {renderSvgMillerLabelContent(
+                  structuredLabel,
+                  settings.negativeIndexStyle,
+                )}
               </text>
             );
           })}

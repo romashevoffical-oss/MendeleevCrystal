@@ -10,11 +10,11 @@ import {
 import type {
   CrystalSystem,
   LatticeData,
-  MillerIndices,
   PointGroupData,
   SimpleFormInput,
 } from '../core/index';
-import { formatPoleLabel } from '../viewer/index';
+import { MillerLabel, buildStructuredMillerLabel } from '../viewer/index';
+import type { NegativeIndexStyle } from '../viewer/index';
 import { candidatesToSimpleForms, parseMincrystTable } from './mincrystParser';
 import type {
   BfdhDistanceMode,
@@ -32,6 +32,8 @@ export interface MincrystImportModalProps {
   readonly pointGroup: PointGroupData;
   /** Использовать ли четырёхиндексные подписи Бравэ — Миллера `{hkil}` для `trigonal` / `hexagonal`. */
   readonly useBravaisMillerLabels: boolean;
+  /** Стиль отображения отрицательных индексов Миллера (`'overline'` или `'minus'`, по умолчанию `'overline'`). */
+  readonly negativeIndexStyle?: NegativeIndexStyle;
   /** Обработчик закрытия модального окна. */
   readonly onClose: () => void;
   /** Обработчик применения выбранных импортированных простых форм (`'replace'` или `'append'`). */
@@ -165,16 +167,6 @@ const SAMPLE_TABLES_BY_SYSTEM: Readonly<Record<CrystalSystem, string>> = {
   ].join('\n'),
 };
 
-/** Форматирует символ простой формы `{hkl}` или `{hkil}` через `formatPoleLabel`. */
-function formatSimpleFormLabel(
-  hkl: MillerIndices,
-  system: CrystalSystem,
-  useBravaisMiller: boolean,
-): string {
-  const poleText = formatPoleLabel(hkl, system, useBravaisMiller);
-  return `{${poleText.slice(1, -1)}}`;
-}
-
 /** Форматирует табличное `d` / прямое `D` до 5 знаков после запятой без лишних хвостовых нулей. */
 function formatCleanD(value: number): string {
   if (!Number.isFinite(value)) {
@@ -207,6 +199,7 @@ export function MincrystImportModal({
   lattice,
   pointGroup,
   useBravaisMillerLabels,
+  negativeIndexStyle = 'overline',
   onClose,
   onApplyForms,
 }: MincrystImportModalProps): React.JSX.Element | null {
@@ -645,16 +638,13 @@ export function MincrystImportModal({
                     <tbody className="divide-y divide-slate-100 bg-white">
                       {parseResult.forms.map((cand, idx) => {
                         const checked = isCandidateChecked(cand, idx);
-                        const formLabel = formatSimpleFormLabel(
+                        const formPlainText = buildStructuredMillerLabel(
                           cand.primitiveHkl,
                           pointGroup.system,
                           useBravaisMillerLabels,
-                        );
-                        const rawRefLabel = formatPoleLabel(
-                          cand.representativeRawHkl,
-                          pointGroup.system,
-                          useBravaisMillerLabels,
-                        );
+                          'form',
+                          negativeIndexStyle,
+                        ).plainText;
                         return (
                           <tr
                             key={cand.orbitKey}
@@ -668,7 +658,7 @@ export function MincrystImportModal({
                               <input
                                 type="checkbox"
                                 checked={checked}
-                                aria-label={`Выбрать простую форму ${formLabel}`}
+                                aria-label={`Выбрать простую форму ${formPlainText}`}
                                 onChange={() => {
                                   handleToggleCandidate(cand.orbitKey, checked);
                                 }}
@@ -681,16 +671,26 @@ export function MincrystImportModal({
                                   className="h-3 w-3 shrink-0 rounded-full ring-1 ring-slate-900/15"
                                   style={{ backgroundColor: cand.color }}
                                 />
-                                <span className="font-mono font-semibold text-slate-900">
-                                  {formLabel}
-                                </span>
+                                <MillerLabel
+                                  hkl={cand.primitiveHkl}
+                                  system={pointGroup.system}
+                                  useBravaisMiller={useBravaisMillerLabels}
+                                  brackets="form"
+                                  negativeStyle={negativeIndexStyle}
+                                  className="font-mono font-semibold text-slate-900"
+                                />
                               </div>
                             </td>
                             <td className="px-3 py-2">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-mono text-slate-700">
-                                  {rawRefLabel}
-                                </span>
+                                <MillerLabel
+                                  hkl={cand.representativeRawHkl}
+                                  system={pointGroup.system}
+                                  useBravaisMiller={useBravaisMillerLabels}
+                                  brackets="pole"
+                                  negativeStyle={negativeIndexStyle}
+                                  className="font-mono text-slate-700"
+                                />
                                 {cand.wasReduced && (
                                   <span className="rounded bg-blue-50 px-1 py-0.5 text-[10px] font-medium text-blue-700">
                                     сокр.

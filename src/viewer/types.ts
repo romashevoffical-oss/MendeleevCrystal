@@ -1,4 +1,5 @@
 import type { MillerIndices } from '../core/index';
+import type { NegativeIndexStyle } from './millerFormat';
 
 /** Режим проекции виртуальной 3D-камеры для сцены кристалла. */
 export type CameraProjectionMode = 'orthographic' | 'perspective';
@@ -50,6 +51,8 @@ export interface ViewerStereoSettings {
   readonly showPoleLabels: boolean;
   /** Использовать ли четырёхиндексные подписи Бравэ — Миллера `(hkil)` для `trigonal` и `hexagonal`. */
   readonly useBravaisMillerLabels: boolean;
+  /** Стиль отображения отрицательных индексов Миллера: `'overline'` — классическая черта над отрицательными цифрами, `'minus'` — знак минус перед цифрой. */
+  readonly negativeIndexStyle: NegativeIndexStyle;
 }
 
 /** Состояние двусторонней интерактивной подсветки `3D-грань ↔ полюс стереограммы`. */
@@ -79,4 +82,5 @@ export const DEFAULT_VIEWER_STEREO_SETTINGS: ViewerStereoSettings = {
   showAbsorbedPoles: false,
   showPoleLabels: false,
   useBravaisMillerLabels: true,
+  negativeIndexStyle: 'overline',
 };

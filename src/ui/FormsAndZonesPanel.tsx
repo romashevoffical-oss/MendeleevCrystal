@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type * as React from 'react';
 import {
   AlertTriangle,
@@ -19,8 +19,8 @@ import type {
   MillerIndices,
   SimpleFormInput,
 } from '../core/index';
-import { formatPoleLabel } from '../viewer/index';
-import type { ZoneOverlayItem } from '../viewer/index';
+import { MillerLabel, buildStructuredMillerLabel } from '../viewer/index';
+import type { NegativeIndexStyle, ZoneOverlayItem } from '../viewer/index';
 import { FORM_COLOR_PALETTE } from './mincrystParser';
 
 /** Входные свойства единой панели управления простыми формами `{hkl}`, диагностикой и поясами `[uvw]`. */
@@ -33,6 +33,8 @@ export interface FormsAndZonesPanelProps {
   readonly crystalSystem: CrystalSystem;
   /** Использовать ли четырёхиндексные символы Бравэ — Миллера `{hkil}` для `trigonal` / `hexagonal`. */
   readonly useBravaisMillerLabels: boolean;
+  /** Стиль отображения отрицательных индексов Миллера (`'overline'` или `'minus'`, по умолчанию `'overline'`). */
+  readonly negativeIndexStyle?: NegativeIndexStyle;
   /** Сводная диагностика замкнутости, ячейки и поглощённых форм из математического ядра. */
   readonly diagnostics: CrystalDiagnostics;
   /** Карта `formId -> кратность` для видимых простых форм. */
@@ -73,16 +75,10 @@ const ZONE_COLOR_PALETTE: readonly string[] = [
   '#14b8a6',
   '#e11d48',
 ];
-
 /** Минимальное значение ползунка центрального расстояния `D`. */
-const SLIDER_MIN_DISTANCE = 0.3;
-
-/** Максимальное значение ползунка центрального расстояния `D`. */
-const SLIDER_MAX_DISTANCE = 3.0;
-
+const SLIDER_MIN_DISTANCE = 0.1;
 /** Регулярное выражение для замены Unicode-минусов и тире на ASCII-дефис `'-'`. */
 const UNICODE_MINUS_REGEX = /[−–—\u2212]/g;
-
 /** Регулярное выражение проверки стандартного 6-значного HEX-цвета для `<input type="color">`. */
 const HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
 
@@ -99,18 +95,11 @@ function parseInputNumber(raw: string): number {
 }
 
 /** Гарантирует валидный `#rrggbb`-формат значения для нативного `<input type="color">`. */
-function normalizeColorInputHex(color: string, fallback: string = '#3b82f6'): string {
-  return HEX_COLOR_REGEX.test(color) ? color.toLowerCase() : fallback;
-}
-
-/** Форматирует символ простой формы `{hkl}` или `{hkil}` через `formatPoleLabel` из слоя `viewer`. */
-function formatFormSymbol(
-  hkl: MillerIndices,
-  system: CrystalSystem,
-  useBravaisMiller: boolean,
+function normalizeColorInputHex(
+  color: string,
+  fallback: string = '#3b82f6',
 ): string {
-  const poleLabel = formatPoleLabel(hkl, system, useBravaisMiller);
-  return `{${poleLabel.slice(1, -1)}}`;
+  return HEX_COLOR_REGEX.test(color) ? color.toLowerCase() : fallback;
 }
 
 /** Форматирует подпись кристаллографического пояса в виде `[u v w]`. */
@@ -127,6 +116,7 @@ export function FormsAndZonesPanel({
   zones,
   crystalSystem,
   useBravaisMillerLabels,
+  negativeIndexStyle = 'overline',
   diagnostics,
   formMultiplicityMap,
   onAddForm,
@@ -153,13 +143,13 @@ export function FormsAndZonesPanel({
   const [formValidationError, setFormValidationError] = useState<string | null>(
     null,
   );
-
   // Локальный черновик точного ручного ввода D для сфокусированной строки формы
   const [editingDistance, setEditingDistance] = useState<{
     readonly formId: string;
     readonly draft: string;
   } | null>(null);
-
+  // Зафиксированная на время перетаскивания верхняя граница ползунка D
+  const [lockedSliderMax, setLockedSliderMax] = useState<number | null>(null);
   // Черновые поля добавления нового пояса [uvw]
   const [newU, setNewU] = useState<string>('');
   const [newV, setNewV] = useState<string>('');
@@ -167,6 +157,33 @@ export function FormsAndZonesPanel({
   const [zoneValidationError, setZoneValidationError] = useState<string | null>(
     null,
   );
+
+  const naturalSliderMax = useMemo((): number => {
+    const maxFormDist = forms.reduce(
+      (acc, form) => Math.max(acc, form.distance),
+      1.0,
+    );
+    return Math.max(3.0, Math.ceil(maxFormDist * 1.35 * 2) / 2);
+  }, [forms]);
+
+  const sliderMax = lockedSliderMax ?? naturalSliderMax;
+  const sliderStep = sliderMax > 10 ? 0.1 : 0.05;
+
+  // Снятие блокировки диапазона ползунка после завершения перетаскивания
+  useEffect(() => {
+    if (lockedSliderMax === null) {
+      return undefined;
+    }
+    const handlePointerEnd = (): void => {
+      setLockedSliderMax(null);
+    };
+    window.addEventListener('pointerup', handlePointerEnd);
+    window.addEventListener('pointercancel', handlePointerEnd);
+    return () => {
+      window.removeEventListener('pointerup', handlePointerEnd);
+      window.removeEventListener('pointercancel', handlePointerEnd);
+    };
+  }, [lockedSliderMax]);
 
   const autoPaletteColor =
     FORM_COLOR_PALETTE[forms.length % FORM_COLOR_PALETTE.length] ?? '#3b82f6';
@@ -185,7 +202,6 @@ export function FormsAndZonesPanel({
     const hNum = parseInputNumber(newH);
     const kNum = parseInputNumber(newK);
     const lNum = parseInputNumber(newL);
-
     let reducedHkl: MillerIndices;
     try {
       reducedHkl = reduceMillerIndices([hNum, kNum, lNum]);
@@ -207,7 +223,6 @@ export function FormsAndZonesPanel({
       }
       return;
     }
-
     const distNum = parseInputNumber(newDistance);
     if (!Number.isFinite(distNum) || distNum <= 0) {
       setFormValidationError(
@@ -215,7 +230,6 @@ export function FormsAndZonesPanel({
       );
       return;
     }
-
     const cleanDistance = Math.round(distNum * 10000) / 10000;
     setFormValidationError(null);
     setCustomFormColor(null);
@@ -230,7 +244,6 @@ export function FormsAndZonesPanel({
     const uNum = parseInputNumber(newU);
     const vNum = parseInputNumber(newV);
     const wNum = parseInputNumber(newW);
-
     let reducedUvw: MillerIndices;
     try {
       reducedUvw = reduceMillerIndices([uNum, vNum, wNum]);
@@ -252,7 +265,6 @@ export function FormsAndZonesPanel({
       }
       return;
     }
-
     const nextZoneColor =
       ZONE_COLOR_PALETTE[zones.length % ZONE_COLOR_PALETTE.length] ?? '#0ea5e9';
     setZoneValidationError(null);
@@ -305,7 +317,6 @@ export function FormsAndZonesPanel({
               по конструкции Вульфа
             </p>
           </div>
-
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -319,6 +330,7 @@ export function FormsAndZonesPanel({
               type="button"
               onClick={() => {
                 setEditingDistance(null);
+                setLockedSliderMax(null);
                 setFormValidationError(null);
                 setCustomFormColor(null);
                 onResetForms();
@@ -380,7 +392,6 @@ export function FormsAndZonesPanel({
               className="w-14 rounded-md border border-slate-200 bg-white px-2 py-1 text-center font-mono text-xs text-slate-900 tabular-nums focus:border-blue-500 focus:outline-none"
             />
           </div>
-
           <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
             <span className="font-mono font-semibold text-slate-500">D</span>
             <input
@@ -398,7 +409,6 @@ export function FormsAndZonesPanel({
               className="w-20 rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-500 focus:outline-none"
             />
           </label>
-
           <label
             className="relative inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full ring-1 ring-slate-900/20 transition-transform hover:scale-105 focus-within:ring-2 focus-within:ring-blue-500"
             style={{ backgroundColor: effectiveNewFormColor }}
@@ -417,7 +427,6 @@ export function FormsAndZonesPanel({
               className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
             />
           </label>
-
           <button
             type="submit"
             className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-blue-700 cursor-pointer"
@@ -441,17 +450,19 @@ export function FormsAndZonesPanel({
         {forms.length > 0 ? (
           <div className="mt-2 divide-y divide-slate-100">
             {forms.map((form) => {
-              const formSymbol = formatFormSymbol(
+              const formPlainText = buildStructuredMillerLabel(
                 form.hkl,
                 crystalSystem,
                 useBravaisMillerLabels,
-              );
+                'form',
+                negativeIndexStyle,
+              ).plainText;
               const multiplicity = form.visible
                 ? formMultiplicityMap[form.id]
                 : undefined;
               const isDegenerate = degenerateFormIdSet.has(form.id);
               const sliderValue = Math.min(
-                SLIDER_MAX_DISTANCE,
+                sliderMax,
                 Math.max(SLIDER_MIN_DISTANCE, form.distance),
               );
               const isEditingThisDistance =
@@ -463,12 +474,12 @@ export function FormsAndZonesPanel({
               return (
                 <div
                   key={form.id}
-                  className={`flex flex-wrap items-center gap-2.5 py-2.5 ${
+                  className={`grid grid-cols-1 sm:grid-cols-[260px_minmax(0,1fr)] items-center gap-2.5 py-2.5 ${
                     form.visible ? '' : 'opacity-60'
                   }`}
                 >
-                  {/* Кнопка видимости + интерактивный цветной бейдж + {hkl} + кратность + поглощение */}
-                  <div className="flex min-w-[180px] items-center gap-2">
+                  {/* Колонка 1 (фиксированная на sm+): видимость + цвет + {hkl} + кратность + компактный бейдж поглощения */}
+                  <div className="flex items-center gap-2 min-w-0 h-8">
                     <button
                       type="button"
                       onClick={() => {
@@ -476,15 +487,15 @@ export function FormsAndZonesPanel({
                       }}
                       aria-label={
                         form.visible
-                          ? `Скрыть форму ${formSymbol}`
-                          : `Показать форму ${formSymbol}`
+                          ? `Скрыть форму ${formPlainText}`
+                          : `Показать форму ${formPlainText}`
                       }
                       title={
                         form.visible
                           ? 'Скрыть простую форму'
                           : 'Включить простую форму'
                       }
-                      className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                      className="shrink-0 rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
                     >
                       {form.visible ? (
                         <Eye className="h-3.5 w-3.5 text-blue-600" />
@@ -492,61 +503,70 @@ export function FormsAndZonesPanel({
                         <EyeOff className="h-3.5 w-3.5 text-slate-400" />
                       )}
                     </button>
-
                     <label
                       className="relative inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full ring-1 ring-slate-900/20 transition-transform hover:scale-110 focus-within:ring-2 focus-within:ring-blue-500"
                       style={{ backgroundColor: form.color }}
-                      title={`Изменить цвет формы ${formSymbol}`}
+                      title={`Изменить цвет формы ${formPlainText}`}
                     >
                       <input
                         type="color"
                         value={normalizeColorInputHex(form.color)}
-                        aria-label={`Цвет формы ${formSymbol}`}
+                        aria-label={`Цвет формы ${formPlainText}`}
                         onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                           onChangeFormColor(form.id, e.target.value);
                         }}
                         className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
                       />
                     </label>
-
-                    <span
+                    <MillerLabel
+                      hkl={form.hkl}
+                      system={crystalSystem}
+                      useBravaisMiller={useBravaisMillerLabels}
+                      brackets="form"
+                      negativeStyle={negativeIndexStyle}
                       className="font-mono text-sm font-semibold text-slate-900"
-                      title={`Исходные индексы: {${form.hkl.join(', ')}}`}
-                    >
-                      {formSymbol}
-                    </span>
-
+                    />
                     {multiplicity !== undefined && (
                       <span
-                        className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-600 tabular-nums"
+                        className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-600 tabular-nums"
                         title={`Кратность простой формы: ${multiplicity}`}
                       >
                         ×{multiplicity}
                       </span>
                     )}
-
                     {isDegenerate && (
-                      <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
-                        Поглощена
+                      <span
+                        title="Форма полностью поглощена другими гранями"
+                        className="ml-auto shrink-0 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800"
+                      >
+                        Погл.
                       </span>
                     )}
                   </div>
 
-                  {/* Ползунок D + точное числовое поле D + удаление */}
-                  <div className="flex min-w-[230px] flex-1 items-center gap-2">
-                    <span className="font-mono text-xs text-slate-500">D</span>
+                  {/* Колонка 2: ползунок D + точное числовое поле D + удаление */}
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="shrink-0 font-mono text-xs text-slate-500">
+                      D
+                    </span>
                     <input
                       type="range"
-                      min="0.3"
-                      max="3.0"
-                      step="0.05"
+                      min={SLIDER_MIN_DISTANCE}
+                      max={sliderMax}
+                      step={sliderStep}
                       disabled={!form.visible}
                       value={sliderValue}
-                      aria-label={`Ползунок расстояния D для формы ${formSymbol}`}
+                      aria-label={`Ползунок расстояния D для формы ${formPlainText}`}
+                      onPointerDown={() => {
+                        setLockedSliderMax(sliderMax);
+                      }}
+                      onBlur={() => {
+                        setLockedSliderMax(null);
+                      }}
                       onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                         handleSliderDistanceChange(form.id, e.target.value);
                       }}
-                      className="h-1.5 flex-1 accent-blue-600 cursor-pointer disabled:cursor-not-allowed"
+                      className="h-1.5 min-w-0 flex-1 accent-blue-600 cursor-pointer disabled:cursor-not-allowed"
                     />
                     <input
                       type="number"
@@ -554,7 +574,7 @@ export function FormsAndZonesPanel({
                       min="0.05"
                       disabled={!form.visible}
                       value={numberInputValue}
-                      aria-label={`Точное расстояние D для формы ${formSymbol}`}
+                      aria-label={`Точное расстояние D для формы ${formPlainText}`}
                       onFocus={() => {
                         setEditingDistance({
                           formId: form.id,
@@ -567,7 +587,7 @@ export function FormsAndZonesPanel({
                       onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                         handleManualDistanceChange(form.id, e.target.value);
                       }}
-                      className="w-20 rounded-md border border-slate-200 bg-white px-2 py-1 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums focus:border-blue-500 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
+                      className="w-20 shrink-0 rounded-md border border-slate-200 bg-white px-2 py-1 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums focus:border-blue-500 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
                     />
                     <button
                       type="button"
@@ -577,9 +597,9 @@ export function FormsAndZonesPanel({
                         }
                         onRemoveForm(form.id);
                       }}
-                      aria-label={`Удалить форму ${formSymbol}`}
-                      title={`Удалить форму ${formSymbol}`}
-                      className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-400 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                      aria-label={`Удалить форму ${formPlainText}`}
+                      title={`Удалить форму ${formPlainText}`}
+                      className="shrink-0 rounded-md border border-slate-200 bg-white p-1.5 text-slate-400 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600 cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -645,7 +665,6 @@ export function FormsAndZonesPanel({
               Дуги больших кругов зон на гномостереографической проекции
             </p>
           </div>
-
           <form
             onSubmit={handleAddZoneSubmit}
             className="flex flex-wrap items-center gap-1.5"

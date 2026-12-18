@@ -3,13 +3,17 @@ import type {
   SimpleFormInput,
   UnitCellParams,
 } from '../core/index';
-import { formatPoleLabel } from '../viewer/index';
+import { buildStructuredMillerLabel } from '../viewer/index';
+import type {
+  NegativeIndexStyle,
+  StructuredMillerLabel,
+} from '../viewer/index';
 
 /** Запись легенды цветов одной видимой простой кристаллографической формы `{hkl}` для экспорта. */
 export interface ExportLegendEntry {
   /** Уникальный идентификатор простой формы (`SimpleFormInput.id`). */
   readonly id: string;
-  /** Отформатированный кристаллографический символ формы `{hkl}` или `{hkil}`. */
+  /** Чистая текстовая запись символа формы `{hkl}` или `{hkil}` (например, `'{2 0 -2 -1}'`). */
   readonly symbol: string;
   /** Цвет граней и маркеров простой формы (CSS/HEX-строка). */
   readonly color: string;
@@ -19,6 +23,10 @@ export interface ExportLegendEntry {
   readonly multiplicity: number;
   /** Признак полного поглощения формы другими гранями на 3D-многограннике. */
   readonly isAbsorbed: boolean;
+  /** Структурированное представление индексов Миллера / Бравэ — Миллера для чёткого рендера в SVG и Canvas 2D. */
+  readonly structuredLabel?: StructuredMillerLabel;
+  /** Стиль отображения отрицательных индексов (`'overline'` или `'minus'`). */
+  readonly negativeStyle?: NegativeIndexStyle;
 }
 
 /** Сводные кристаллографические и геометрические метаданные кристалла для экспортируемого отчёта. */
@@ -45,45 +53,32 @@ export interface ExportMetadata {
 
 /** Максимальная длина ASCII-слага названия кристалла в имени файла экспорта. */
 const MAX_FILENAME_SLUG_LENGTH = 36;
-
 /** Ширина автономного векторного SVG-отчёта стереопроекции (в px). */
 const STANDALONE_SVG_WIDTH = 900;
-
 /** Минимальная высота автономного векторного SVG-отчёта стереопроекции (в px). */
 const STANDALONE_SVG_MIN_HEIGHT = 690;
-
 /** Вертикальный резерв правой колонки SVG-отчёта под шапку, заголовок, метрику и подпись (в px). */
 const STANDALONE_SVG_VERTICAL_RESERVE = 270;
-
 /** Шаг одной строки списка простых форм в правой колонке SVG-отчёта (в px). */
 const STANDALONE_SVG_LEGEND_ROW_STEP = 30;
-
 /** Масштаб растеризации автономного SVG-отчёта стереопроекции в PNG (`2×` → `1800px` по ширине). */
 const STEREO_PNG_RASTER_SCALE = 2;
-
 /** Ширина публикационного PNG-снимка 3D-кристалла с легендой (в px). */
 const EXPORT_3D_CANVAS_WIDTH = 1600;
-
 /** Высота публикационного PNG-снимка 3D-кристалла с легендой (в px). */
 const EXPORT_3D_CANVAS_HEIGHT = 1060;
-
 /** Ширина сводного публикационного листа отчёта `3D + Стереопроекция + Легенда` (в px). */
 const COMBINED_REPORT_WIDTH = 1920;
-
 /** Высота сводного публикационного листа отчёта `3D + Стереопроекция + Легенда` (в px). */
 const COMBINED_REPORT_HEIGHT = 1160;
-
 /** Задержка перед освобождением временного `ObjectURL` после скачивания файла (в мс). */
 const OBJECT_URL_REVOKE_DELAY_MS = 1000;
-
 /** Единая подпись символов полусфер гномостереографической проекции для легенды отчётов. */
 const HEMISPHERE_LEGEND_CAPTION =
   '• верхняя  ○ нижняя  ⊙ обе  ● экватор';
-
 /** Семейство шрифтов без засечек для SVG и Canvas 2D. */
 const SANS_FONT_STACK =
   "system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif";
-
 /** Семейство моноширинных шрифтов для индексов Миллера и численных параметров в SVG и Canvas 2D. */
 const MONO_FONT_STACK =
   'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
@@ -213,6 +208,112 @@ function truncateText(value: string, maxChars: number): string {
 }
 
 /**
+ * Формирует безопасную SVG-разметку символа простой формы `{hkl}` / `{hkil}` для легенды:
+ * в режиме `'overline'` оборачивает отрицательные цифры в `<tspan text-decoration="overline">`,
+ * а в режиме `'minus'` использует типографский знак минус `−`.
+ */
+function renderLegendSymbolSvg(entry: ExportLegendEntry): string {
+  if (entry.structuredLabel === undefined) {
+    return escapeXml(entry.symbol);
+  }
+  const s = entry.structuredLabel;
+  const style: NegativeIndexStyle = entry.negativeStyle ?? 'overline';
+
+  if (style === 'minus') {
+    const separator = s.separated ? ' ' : '';
+    const body = s.tokens
+      .map((t) => (t.isNegative ? `−${t.digits}` : t.digits))
+      .join(separator);
+    return escapeXml(`${s.openBracket}${body}${s.closeBracket}`);
+  }
+
+  let markup = escapeXml(s.openBracket);
+  for (let idx = 0; idx < s.tokens.length; idx += 1) {
+    const t = s.tokens[idx];
+    if (idx > 0 && s.separated) {
+      markup += ' ';
+    } else if (idx > 0 && t.isNegative && s.tokens[idx - 1].isNegative) {
+      markup += '\u200A';
+    }
+    const safeDigits = escapeXml(t.digits);
+    markup += t.isNegative
+      ? `<tspan text-decoration="overline">${safeDigits}</tspan>`
+      : `<tspan>${safeDigits}</tspan>`;
+  }
+  markup += escapeXml(s.closeBracket);
+  return markup;
+}
+
+/**
+ * Рисует символ простой формы `{hkl}` / `{hkil}` на Canvas 2D с ровной геометрической чертой
+ * над отрицательными цифрами (или типографским знаком минус `−`) и возвращает точную ширину в px.
+ */
+function drawCanvasMillerSymbol(
+  ctx: CanvasRenderingContext2D,
+  entry: ExportLegendEntry,
+  startX: number,
+  centerY: number,
+  fontSize: number,
+): number {
+  ctx.font = `700 ${fontSize}px ${MONO_FONT_STACK}`;
+  ctx.fillStyle = entry.isAbsorbed ? '#64748b' : '#0f172a';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+
+  if (entry.structuredLabel === undefined) {
+    ctx.fillText(entry.symbol, startX, centerY);
+    return ctx.measureText(entry.symbol).width;
+  }
+
+  const s = entry.structuredLabel;
+  const style: NegativeIndexStyle = entry.negativeStyle ?? 'overline';
+
+  if (style === 'minus') {
+    const separator = s.separated ? ' ' : '';
+    const body = s.tokens
+      .map((t) => (t.isNegative ? `−${t.digits}` : t.digits))
+      .join(separator);
+    const minusText = `${s.openBracket}${body}${s.closeBracket}`;
+    ctx.fillText(minusText, startX, centerY);
+    return ctx.measureText(minusText).width;
+  }
+
+  let cursorX = startX;
+  ctx.fillText(s.openBracket, cursorX, centerY);
+  cursorX += ctx.measureText(s.openBracket).width;
+
+  const spaceWidth = s.separated ? ctx.measureText(' ').width : 0;
+  const negativeGap = fontSize * 0.14;
+  const barY = centerY - fontSize * 0.56;
+  const barHeight = Math.max(1.2, fontSize * 0.095);
+
+  for (let idx = 0; idx < s.tokens.length; idx += 1) {
+    const t = s.tokens[idx];
+    if (idx > 0 && s.separated) {
+      cursorX += spaceWidth;
+    } else if (idx > 0 && t.isNegative && s.tokens[idx - 1].isNegative) {
+      cursorX += negativeGap;
+    }
+    ctx.fillText(t.digits, cursorX, centerY);
+    const tokenWidth = ctx.measureText(t.digits).width;
+    if (t.isNegative) {
+      ctx.fillRect(
+        cursorX + 0.5,
+        barY,
+        Math.max(tokenWidth - 1, 2),
+        barHeight,
+      );
+    }
+    cursorX += tokenWidth;
+  }
+
+  ctx.fillText(s.closeBracket, cursorX, centerY);
+  cursorX += ctx.measureText(s.closeBracket).width;
+
+  return cursorX - startX;
+}
+
+/**
  * Экранирует спецсимволы XML (`&`, `<`, `>`, `"`, `'`) для безопасной подстановки текста и атрибутов в SVG.
  *
  * @param value Исходная произвольная строка.
@@ -266,13 +367,11 @@ export function buildExportFilename(
       transliterated += ch;
     }
   }
-
   const collapsed = transliterated
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, MAX_FILENAME_SLUG_LENGTH)
     .replace(/^-+|-+$/g, '');
-
   const slug = collapsed.length > 0 ? collapsed : 'crystal';
   return `mendeleevcrystal-${slug}-${suffix}.${ext}`;
 }
@@ -280,14 +379,15 @@ export function buildExportFilename(
 /**
  * Собирает массив записей легенды цветов для всех активных (`visible === true`) простых форм кристалла.
  *
- * Форматирование символов `{hkl}` / `{hkil}` выполняется через `formatPoleLabel` из слоя `viewer`
- * с заменой внешних круглых скобок `(...)` на фигурные `{...}`.
+ * Форматирование символов `{hkl}` / `{hkil}` выполняется через структурированный разбор
+ * `buildStructuredMillerLabel` из слоя `viewer` с поддержкой режимов `'overline'` и `'minus'`.
  *
  * @param forms Полный список простых кристаллографических форм.
  * @param crystalSystem Активная кристаллографическая сингония.
  * @param useBravaisMillerLabels Использовать ли четырёхиндексные символы Бравэ — Миллера `{hkil}` для `trigonal` / `hexagonal`.
  * @param formMultiplicityMap Словарь `formId -> кратность простой формы`.
  * @param degenerateFormIds Список `formId` видимых форм, полностью поглощённых на 3D-многограннике.
+ * @param negativeStyle Стиль отображения отрицательных индексов (по умолчанию `'overline'`).
  * @returns Неизменяемый массив записей легенды `ExportLegendEntry`.
  */
 export function buildLegendEntries(
@@ -296,34 +396,32 @@ export function buildLegendEntries(
   useBravaisMillerLabels: boolean,
   formMultiplicityMap: Readonly<Record<string, number>>,
   degenerateFormIds: readonly string[],
+  negativeStyle: NegativeIndexStyle = 'overline',
 ): readonly ExportLegendEntry[] {
   const degenerateSet = new Set<string>(degenerateFormIds);
   const entries: ExportLegendEntry[] = [];
-
   for (const form of forms) {
     if (!form.visible) {
       continue;
     }
-    const poleLabel = formatPoleLabel(
+    const structuredLabel = buildStructuredMillerLabel(
       form.hkl,
       crystalSystem,
       useBravaisMillerLabels,
+      'form',
+      negativeStyle,
     );
-    const symbol =
-      poleLabel.startsWith('(') && poleLabel.endsWith(')')
-        ? `{${poleLabel.slice(1, -1)}}`
-        : `{${poleLabel}}`;
-
     entries.push({
       id: form.id,
-      symbol,
+      symbol: structuredLabel.plainText,
       color: form.color,
       distance: form.distance,
       multiplicity: formMultiplicityMap[form.id] ?? 0,
       isAbsorbed: degenerateSet.has(form.id),
+      structuredLabel,
+      negativeStyle,
     });
   }
-
   return entries;
 }
 
@@ -347,18 +445,15 @@ export function composeStandaloneReportSvg(
   );
   const safeSymmetry = escapeXml(metadata.symmetryLabel);
   const safeCell = escapeXml(formatCellSummary(metadata.cell));
-
   const statusText = metadata.isClosed ? 'Замкнут' : 'Открытая форма';
   const statusBg = metadata.isClosed ? '#ecfdf5' : '#fffbeb';
   const statusBorder = metadata.isClosed ? '#a7f3d0' : '#fcd34d';
   const statusFg = metadata.isClosed ? '#065f46' : '#92400e';
   const statusWidth = metadata.isClosed ? 96 : 132;
   const statusX = STANDALONE_SVG_WIDTH - 24 - statusWidth;
-
   const rightPanelHeight = height - 92 - 24;
   const legendStartY = 148;
   const legendRowsMarkup: string[] = [];
-
   if (legendEntries.length === 0) {
     legendRowsMarkup.push(
       `<text x="608" y="${legendStartY}" font-size="12" fill="#64748b">Нет активных простых форм</text>`,
@@ -367,23 +462,21 @@ export function composeStandaloneReportSvg(
     legendEntries.forEach((entry, index) => {
       const rowY = legendStartY + index * STANDALONE_SVG_LEGEND_ROW_STEP;
       const safeColor = escapeXml(entry.color);
-      const safeSymbol = escapeXml(entry.symbol);
+      const symbolMarkup = renderLegendSymbolSvg(entry);
       const distStr = escapeXml(formatCleanDecimal(entry.distance, 4));
       const symbolColor = entry.isAbsorbed ? '#64748b' : '#0f172a';
       const absorbedNote = entry.isAbsorbed
         ? `<tspan font-family="${SANS_FONT_STACK}" font-size="10.5" font-weight="600" fill="#b45309"> (поглощена)</tspan>`
         : '';
-
       legendRowsMarkup.push(
         `<g>` +
           `<circle cx="615" cy="${rowY - 4}" r="5.5" fill="${safeColor}" stroke="#0f172a" stroke-opacity="0.2" stroke-width="1" />` +
-          `<text x="628" y="${rowY}" font-family="${MONO_FONT_STACK}" font-size="12.5" font-weight="700" fill="${symbolColor}">${safeSymbol}${absorbedNote}</text>` +
+          `<text x="628" y="${rowY}" font-family="${MONO_FONT_STACK}" font-size="12.5" font-weight="700" fill="${symbolColor}">${symbolMarkup}${absorbedNote}</text>` +
           `<text x="860" y="${rowY}" text-anchor="end" font-family="${MONO_FONT_STACK}" font-size="11.5" font-weight="500" fill="#334155">D = ${distStr} · ×${entry.multiplicity}</text>` +
           `</g>`,
       );
     });
   }
-
   const effectiveRowCount = Math.max(legendEntries.length, 1);
   const metricsDividerY =
     134 + effectiveRowCount * STANDALONE_SVG_LEGEND_ROW_STEP + 6;
@@ -392,14 +485,12 @@ export function composeStandaloneReportSvg(
   const metricsVolY = metricsVefY + 19;
   const metricsAreaY = metricsVolY + 18;
   const footerBrandY = height - 34;
-
   const volumeText = escapeXml(
     formatMetricValue(metadata.isClosed, metadata.volume),
   );
   const areaText = escapeXml(
     formatMetricValue(metadata.isClosed, metadata.surfaceArea),
   );
-
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${STANDALONE_SVG_WIDTH}" height="${height}" viewBox="0 0 ${STANDALONE_SVG_WIDTH} ${height}" font-family="${SANS_FONT_STACK}">`,
     `  <rect x="0" y="0" width="${STANDALONE_SVG_WIDTH}" height="${height}" fill="#ffffff" />`,
@@ -614,38 +705,30 @@ function drawReportCanvasHeader(
 ): void {
   ctx.fillStyle = '#f8fafc';
   ctx.fillRect(0, 0, canvasWidth, 116);
-
   ctx.strokeStyle = '#e2e8f0';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(0, 116);
   ctx.lineTo(canvasWidth, 116);
   ctx.stroke();
-
   const displayTitle =
     metadata.title.trim().length > 0 ? metadata.title.trim() : 'Кристалл';
-
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
-
   ctx.fillStyle = '#0f172a';
   ctx.font = `700 26px ${SANS_FONT_STACK}`;
   ctx.fillText(truncateText(displayTitle, 64), 40, 40);
-
   ctx.fillStyle = '#334155';
   ctx.font = `600 17px ${SANS_FONT_STACK}`;
   ctx.fillText(truncateText(metadata.symmetryLabel, 96), 40, 70);
-
   ctx.fillStyle = '#475569';
   ctx.font = `500 15px ${MONO_FONT_STACK}`;
   ctx.fillText(formatCellSummary(metadata.cell), 40, 98);
-
   const badgeText = metadata.isClosed ? 'Замкнут' : 'Открытая форма';
   const badgeWidth = metadata.isClosed ? 132 : 182;
   const badgeHeight = 36;
   const badgeX = canvasWidth - 40 - badgeWidth;
   const badgeY = 24;
-
   drawCardBox(
     ctx,
     badgeX,
@@ -656,13 +739,11 @@ function drawReportCanvasHeader(
     metadata.isClosed ? '#ecfdf5' : '#fffbeb',
     metadata.isClosed ? '#a7f3d0' : '#fcd34d',
   );
-
   ctx.fillStyle = metadata.isClosed ? '#065f46' : '#92400e';
   ctx.font = `700 15px ${SANS_FONT_STACK}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(badgeText, badgeX + badgeWidth / 2, badgeY + badgeHeight / 2);
-
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
 }
@@ -688,14 +769,18 @@ function drawCanvasLegendRow(
   ctx.stroke();
 
   const textX = leftX + dotRadius * 2 + 10;
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'left';
-  ctx.font = `700 ${compact ? 14 : 16}px ${MONO_FONT_STACK}`;
-  ctx.fillStyle = entry.isAbsorbed ? '#64748b' : '#0f172a';
-  ctx.fillText(entry.symbol, textX, centerY);
+  const symbolFontSize = compact ? 14 : 16;
+  const symbolWidth = drawCanvasMillerSymbol(
+    ctx,
+    entry,
+    textX,
+    centerY,
+    symbolFontSize,
+  );
 
   if (entry.isAbsorbed) {
-    const symbolWidth = ctx.measureText(entry.symbol).width;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
     ctx.font = `600 ${compact ? 12 : 13}px ${SANS_FONT_STACK}`;
     ctx.fillStyle = '#b45309';
     ctx.fillText(
@@ -706,11 +791,11 @@ function drawCanvasLegendRow(
   }
 
   const metaStr = `D = ${formatCleanDecimal(entry.distance, 4)} · ×${entry.multiplicity}`;
+  ctx.textBaseline = 'middle';
   ctx.textAlign = 'right';
   ctx.font = `500 ${compact ? 13 : 14.5}px ${MONO_FONT_STACK}`;
   ctx.fillStyle = '#334155';
   ctx.fillText(metaStr, rightX, centerY);
-
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
 }
@@ -763,14 +848,11 @@ export async function exportStereoPng(
   const svgHeight = computeStandaloneSvgHeight(legendEntries.length);
   const targetWidth = STANDALONE_SVG_WIDTH * STEREO_PNG_RASTER_SCALE;
   const targetHeight = svgHeight * STEREO_PNG_RASTER_SCALE;
-
   const img = await rasterizeSvgToImage(standaloneSvg);
   const { canvas, ctx } = createOffscreenCanvas2D(targetWidth, targetHeight);
-
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, targetWidth, targetHeight);
   ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
-
   const pngBlob = await canvasToPngBlob(canvas);
   const filename = buildExportFilename(metadata.title, 'stereo', 'png');
   triggerBlobDownload(pngBlob, filename);
@@ -793,19 +875,15 @@ export async function exportCrystal3DPng(
     EXPORT_3D_CANVAS_WIDTH,
     EXPORT_3D_CANVAS_HEIGHT,
   );
-
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, EXPORT_3D_CANVAS_WIDTH, EXPORT_3D_CANVAS_HEIGHT);
-
   drawReportCanvasHeader(ctx, EXPORT_3D_CANVAS_WIDTH, metadata);
-
   // Левая карточка: 3D-полиэдр Вульфа (x = 40, y = 140, w = 1020, h = 880)
   const viewX = 40;
   const viewY = 140;
   const viewW = 1020;
   const viewH = 880;
   drawCardBox(ctx, viewX, viewY, viewW, viewH, 12, '#f8fafc', '#e2e8f0');
-
   drawImageContained(
     ctx,
     canvasEl,
@@ -816,39 +894,32 @@ export async function exportCrystal3DPng(
     viewW - 40,
     viewH - 56,
   );
-
   ctx.fillStyle = '#64748b';
   ctx.font = `600 14px ${SANS_FONT_STACK}`;
   ctx.textAlign = 'left';
   ctx.fillText('3D-полиэдр Вульфа', viewX + 20, viewY + viewH - 18);
-
   // Правая карточка: легенда простых форм и метрика (x = 1084, y = 140, w = 476, h = 880)
   const sideX = 1084;
   const sideY = 140;
   const sideW = 476;
   const sideH = 880;
   drawCardBox(ctx, sideX, sideY, sideW, sideH, 12, '#f8fafc', '#e2e8f0');
-
   const innerLeft = sideX + 24;
   const innerRight = sideX + sideW - 24;
-
   ctx.fillStyle = '#0f172a';
   ctx.font = `700 20px ${SANS_FONT_STACK}`;
   ctx.fillText('Простые формы', innerLeft, sideY + 38);
-
   ctx.strokeStyle = '#e2e8f0';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(innerLeft, sideY + 54);
   ctx.lineTo(innerRight, sideY + 54);
   ctx.stroke();
-
   const listTopY = sideY + 82;
   const listMaxHeight = 590;
   const maxDisplayedRows = 22;
   const visibleSlice = legendEntries.slice(0, maxDisplayedRows);
   const hiddenCount = legendEntries.length - visibleSlice.length;
-
   if (visibleSlice.length === 0) {
     ctx.fillStyle = '#64748b';
     ctx.font = `500 15px ${SANS_FONT_STACK}`;
@@ -879,7 +950,6 @@ export async function exportCrystal3DPng(
       );
     }
   }
-
   // Блок метрики внизу правой колонки
   const metricsTopY = sideY + sideH - 186;
   ctx.strokeStyle = '#e2e8f0';
@@ -888,11 +958,9 @@ export async function exportCrystal3DPng(
   ctx.moveTo(innerLeft, metricsTopY);
   ctx.lineTo(innerRight, metricsTopY);
   ctx.stroke();
-
   ctx.fillStyle = '#334155';
   ctx.font = `700 16px ${SANS_FONT_STACK}`;
   ctx.fillText('Метрика многогранника', innerLeft, metricsTopY + 30);
-
   ctx.fillStyle = '#0f172a';
   ctx.font = `600 16px ${MONO_FONT_STACK}`;
   ctx.fillText(
@@ -900,21 +968,17 @@ export async function exportCrystal3DPng(
     innerLeft,
     metricsTopY + 60,
   );
-
   const volStr = formatMetricValue(metadata.isClosed, metadata.volume);
   const areaStr = formatMetricValue(metadata.isClosed, metadata.surfaceArea);
-
   ctx.fillStyle = '#475569';
   ctx.font = `500 15px ${MONO_FONT_STACK}`;
   ctx.fillText(`Объём V:   ${volStr}`, innerLeft, metricsTopY + 90);
   ctx.fillText(`Площадь S: ${areaStr}`, innerLeft, metricsTopY + 116);
-
   ctx.fillStyle = '#94a3b8';
   ctx.font = `600 14px ${SANS_FONT_STACK}`;
   ctx.textAlign = 'right';
   ctx.fillText('MendeleevCrystal', innerRight, sideY + sideH - 18);
   ctx.textAlign = 'left';
-
   const pngBlob = await canvasToPngBlob(canvas);
   const filename = buildExportFilename(metadata.title, '3d', 'png');
   triggerBlobDownload(pngBlob, filename);
@@ -938,35 +1002,28 @@ export async function exportCombinedReportPng(
 ): Promise<void> {
   const pureStereoSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-250 -250 500 500" width="900" height="900" font-family="${SANS_FONT_STACK}">${serializeSvgInnerMarkup(svgEl)}</svg>`;
   const stereoImage = await rasterizeSvgToImage(pureStereoSvg);
-
   const { canvas, ctx } = createOffscreenCanvas2D(
     COMBINED_REPORT_WIDTH,
     COMBINED_REPORT_HEIGHT,
   );
-
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, COMBINED_REPORT_WIDTH, COMBINED_REPORT_HEIGHT);
-
   drawReportCanvasHeader(ctx, COMBINED_REPORT_WIDTH, metadata);
-
   // 1. Левая карточка — 3D-полиэдр Вульфа (x = 40, y = 136, w = 908, h = 720)
   const leftCardX = 40;
   const cardsY = 136;
   const cardW = 908;
   const cardH = 720;
   drawCardBox(ctx, leftCardX, cardsY, cardW, cardH, 12, '#f8fafc', '#e2e8f0');
-
   ctx.fillStyle = '#0f172a';
   ctx.font = `700 17px ${SANS_FONT_STACK}`;
   ctx.fillText('3D-полиэдр Вульфа', leftCardX + 20, cardsY + 30);
-
   ctx.strokeStyle = '#e2e8f0';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(leftCardX, cardsY + 44);
   ctx.lineTo(leftCardX + cardW, cardsY + 44);
   ctx.stroke();
-
   drawImageContained(
     ctx,
     canvasEl,
@@ -977,15 +1034,12 @@ export async function exportCombinedReportPng(
     cardW - 36,
     cardH - 72,
   );
-
   // 2. Правая карточка — Гномостереографическая проекция (x = 972, y = 136, w = 908, h = 720)
   const rightCardX = 972;
   drawCardBox(ctx, rightCardX, cardsY, cardW, cardH, 12, '#ffffff', '#e2e8f0');
-
   ctx.fillStyle = '#0f172a';
   ctx.font = `700 17px ${SANS_FONT_STACK}`;
   ctx.fillText('Гномостереографическая проекция', rightCardX + 20, cardsY + 30);
-
   ctx.fillStyle = '#64748b';
   ctx.font = `500 13.5px ${MONO_FONT_STACK}`;
   ctx.textAlign = 'right';
@@ -995,14 +1049,12 @@ export async function exportCombinedReportPng(
     cardsY + 30,
   );
   ctx.textAlign = 'left';
-
   ctx.strokeStyle = '#e2e8f0';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(rightCardX, cardsY + 44);
   ctx.lineTo(rightCardX + cardW, cardsY + 44);
   ctx.stroke();
-
   drawImageContained(
     ctx,
     stereoImage,
@@ -1013,7 +1065,6 @@ export async function exportCombinedReportPng(
     cardW - 36,
     cardH - 64,
   );
-
   // 3. Нижняя панель — Многоколоночная легенда форм + символы полусфер + метрика
   const footerX = 40;
   const footerY = 876;
@@ -1029,22 +1080,18 @@ export async function exportCombinedReportPng(
     '#f8fafc',
     '#e2e8f0',
   );
-
   const legendZoneLeft = footerX + 24;
   const legendZoneRight = 1344;
   const legendZoneWidth = legendZoneRight - legendZoneLeft;
-
   ctx.fillStyle = '#0f172a';
   ctx.font = `700 17px ${SANS_FONT_STACK}`;
   ctx.fillText('Простые формы кристалла', legendZoneLeft, footerY + 32);
-
   ctx.strokeStyle = '#e2e8f0';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(legendZoneLeft, footerY + 46);
   ctx.lineTo(legendZoneRight, footerY + 46);
   ctx.stroke();
-
   if (legendEntries.length === 0) {
     ctx.fillStyle = '#64748b';
     ctx.font = `500 15px ${SANS_FONT_STACK}`;
@@ -1059,7 +1106,6 @@ export async function exportCombinedReportPng(
       (legendZoneWidth - colGap * (columnCount - 1)) / columnCount;
     const rowStartY = footerY + 72;
     const rowStepY = 30;
-
     displayedEntries.forEach((entry, index) => {
       const colIdx = Math.floor(index / maxRowsPerCol);
       const rowIdx = index % maxRowsPerCol;
@@ -1069,7 +1115,6 @@ export async function exportCombinedReportPng(
       drawCanvasLegendRow(ctx, entry, cellLeft, cellRight, centerY, true);
     });
   }
-
   // Вертикальный разделитель между легендой форм и блоком полусфер/метрики
   const dividerX = 1368;
   ctx.strokeStyle = '#e2e8f0';
@@ -1078,29 +1123,23 @@ export async function exportCombinedReportPng(
   ctx.moveTo(dividerX, footerY + 20);
   ctx.lineTo(dividerX, footerY + footerH - 20);
   ctx.stroke();
-
   const metaLeft = dividerX + 24;
   const metaRight = footerX + footerW - 24;
-
   ctx.fillStyle = '#0f172a';
   ctx.font = `700 16px ${SANS_FONT_STACK}`;
   ctx.fillText('Символы полусфер', metaLeft, footerY + 32);
-
   ctx.fillStyle = '#334155';
   ctx.font = `500 14.5px ${SANS_FONT_STACK}`;
   ctx.fillText(HEMISPHERE_LEGEND_CAPTION, metaLeft, footerY + 60);
-
   ctx.strokeStyle = '#e2e8f0';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(metaLeft, footerY + 80);
   ctx.lineTo(metaRight, footerY + 80);
   ctx.stroke();
-
   ctx.fillStyle = '#0f172a';
   ctx.font = `700 16px ${SANS_FONT_STACK}`;
   ctx.fillText('Метрика многогранника', metaLeft, footerY + 108);
-
   ctx.fillStyle = '#0f172a';
   ctx.font = `600 15.5px ${MONO_FONT_STACK}`;
   ctx.fillText(
@@ -1108,10 +1147,8 @@ export async function exportCombinedReportPng(
     metaLeft,
     footerY + 138,
   );
-
   const volStr = formatMetricValue(metadata.isClosed, metadata.volume);
   const areaStr = formatMetricValue(metadata.isClosed, metadata.surfaceArea);
-
   ctx.fillStyle = '#475569';
   ctx.font = `500 14.5px ${MONO_FONT_STACK}`;
   ctx.fillText(
@@ -1119,13 +1156,11 @@ export async function exportCombinedReportPng(
     metaLeft,
     footerY + 168,
   );
-
   ctx.fillStyle = '#94a3b8';
   ctx.font = `600 13.5px ${SANS_FONT_STACK}`;
   ctx.textAlign = 'right';
   ctx.fillText('MendeleevCrystal', metaRight, footerY + footerH - 18);
   ctx.textAlign = 'left';
-
   const pngBlob = await canvasToPngBlob(canvas);
   const filename = buildExportFilename(metadata.title, 'report', 'png');
   triggerBlobDownload(pngBlob, filename);
